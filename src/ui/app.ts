@@ -34,7 +34,7 @@ import {
   tickSession,
   TOTAL_MATCHDAYS,
 } from '../engine/game';
-import { fixturesForMatchday, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
+import { completedMatchdays, fixturesForMatchday, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
 import {
   FORMATIONS,
   FORMATION_BLURB,
@@ -48,13 +48,17 @@ import {
   resolveXI,
   setLiveMentality,
   slotOvr,
+  xiSummary,
 } from '../engine/matchSim';
 import {
+  FREE_AGENT_WINDOW_CAP,
   acceptOffer,
   askingPrice,
   bidForPlayer,
   completeTerms,
   counterIncomingOffer,
+  freeAgentCapReached,
+  freeAgentSigningsUsed,
   isBlocked,
   listRivalRumours,
   listTargets,
@@ -63,9 +67,11 @@ import {
   negotiateWage,
   refusesToJoin,
   rejectOffer,
+  releasePlayer,
   signFreeAgent,
   targetInfo,
   toggleTransferable,
+  transferSalary,
   type TargetMode,
   type TargetSort,
   type TransferFilter,
@@ -163,6 +169,18 @@ interface Ui {
   crt: boolean;
   timer: number | null;
   deadlineSeen: boolean;
+  /** Scandal ruling banner on the Overview tab acknowledged this session. */
+  scandalSeen: boolean;
+  /** Starting transfer budget unmasked on the welcome letter for this roll. */
+  budgetRevealed: boolean;
+  /** Manager has opened the Training tab this run. */
+  trainingVisited: boolean;
+  /** Assistant Manager training reminder dismissed this run. */
+  trainingReminderIgnored: boolean;
+  /** Signature of the LINE-UP NOTES the manager closed this session (new notes reopen it). */
+  lineupNotesClosed: string;
+  /** Signature of the FREE-AGENT LIMIT alert the manager closed (count or window change reopens it). */
+  freeCapAlertClosed: string;
 }
 
 let state: SaveState;
@@ -191,6 +209,12 @@ function freshUi(): Ui {
     crt: false,
     timer: null,
     deadlineSeen: false,
+    scandalSeen: false,
+    budgetRevealed: false,
+    trainingVisited: false,
+    trainingReminderIgnored: false,
+    lineupNotesClosed: '',
+    freeCapAlertClosed: '',
   };
 }
 
@@ -345,16 +369,20 @@ function signedMoney(k: number): string {
 /** Cumulative budget movements since the takeover, reconciled against the live budget. */
 function ledgerHtml(): string {
   const l = state.ledger;
-  const net = l.transferIn - l.transferOut - l.wages - l.doctor + l.other;
+  const net = l.transferIn + l.fines + l.extraBudget - l.transferOut - l.wages - l.doctor;
+  const section = (label: string): string =>
+    `<tr class="ledger-section"><td colspan="2">${label}</td></tr>`;
   const row = (label: string, amount: number, cls = ''): string =>
     `<tr class="${cls}"><td>${label}</td><td class="num">${signedMoney(amount)}</td></tr>`;
-  const otherRow = l.other !== 0 ? row('OTHER / BOARD GRANTS', l.other) : '';
   return `<table class="grid ledger-table"><thead><tr><th>ITEM</th><th class="num">AMOUNT</th></tr></thead><tbody>
-    ${row('TRANSFERS IN — SALES &amp; COUNTERS', l.transferIn)}
-    ${row('TRANSFERS OUT — FEES PAID', -l.transferOut)}
-    ${row('WAGES / SIGNINGS — SALARIES PAID', -l.wages)}
-    ${row('SPECIALIST / DOCTOR', -l.doctor)}
-    ${otherRow}
+    ${section('MONEY IN')}
+    ${row('Sales', l.transferIn)}
+    ${row('Fines', l.fines)}
+    ${row('Extra budget', l.extraBudget)}
+    ${section('MONEY OUT')}
+    ${row('Transfer fees', -l.transferOut)}
+    ${row('Salaries', -l.wages)}
+    ${row('Specialist/Doctor', -l.doctor)}
     ${row('NET BALANCE', net, 'ledger-net')}
     <tr><td>BUDGET — STARTED ${money(state.startBudget)}</td><td class="num"><b>${money(state.budget)}</b></td></tr>
   </tbody></table>`;
@@ -365,6 +393,29 @@ function ledgerHtml(): string {
 function formChipsHtml(): string {
   if (state.form.length === 0) return '<span class="muted">—</span>';
   return state.form.map((r) => `<span class="form-chip form-${r.toLowerCase()}">${r}</span>`).join('');
+}
+
+/** Prominent Win98 alert framing an FA doping / betting ruling, dismissed on the Overview tab. */
+function scandalAlertHtml(): string {
+  const alert = state.scandalAlert;
+  if (!alert || ui.scandalSeen) return '';
+  const club = currentClub(state);
+  const banned = alert.playerIds
+    .map((id) => club.squad.find((p) => p.id === id))
+    .filter((p): p is Player => !!p)
+    .map((p) => `${p.name} (${p.pos})`);
+  const names = banned.length > 0 ? banned.join(', ') : alert.text;
+  return `<div class="scandal-alert">
+      <div class="scandal-alert-bar"><span>! FA RULING — ${esc(alert.title)}</span><span>SEASON BAN</span></div>
+      <div class="scandal-alert-inner">
+        <div class="scandal-alert-text">${esc(alert.text)}</div>
+        <div class="scandal-alert-note">BANNED UNTIL THE END OF THE SEASON: ${esc(names)}</div>
+        <div class="scandal-alert-actions">
+          <button class="scandal-alert-btn" data-action="dismiss-scandal">ACKNOWLEDGE</button>
+        </div>
+        <div class="muted small">Suspended players cannot be selected, transfer-listed, sold or released for the rest of the season.</div>
+      </div>
+    </div>`;
 }
 
 function overviewHtml(): string {
@@ -431,7 +482,7 @@ function overviewHtml(): string {
           )
           .join('')}</tbody></table>`;
 
-  return `<div class="row">
+  return `${scandalAlertHtml()}<div class="row">
     <div class="col" style="flex:2;min-width:420px">
       <div class="panel">
         <h2>${club.name} — ${club.tier} — ${ordinal(pos)} · ${row.pts} PTS</h2>
@@ -468,7 +519,7 @@ function overviewHtml(): string {
       <div class="panel">
         <h2>MONEY MOVEMENTS</h2>
         ${ledgerHtml()}
-        <div class="muted small">Every budget movement since you took over: fees in, fees out, signing salaries and specialist bills.</div>
+        <div class="muted small">Every budget movement since you took over: transfer fees in, disciplinary fines recovered, transfer fees out, signing salaries and specialist bills.</div>
       </div>
       <div class="panel">
         <h2>CLUB NEWS</h2>
@@ -478,9 +529,12 @@ function overviewHtml(): string {
   </div>`;
 }
 
-function statusOf(p: { injuredWeeks: number; suspendedMatches: number; fitness: number }): string {
-  if (p.injuredWeeks > 0) return `INJ ${p.injuredWeeks}w`;
-  if (p.suspendedMatches > 0) return `SUSP ${p.suspendedMatches}`;
+function statusOf(p: { injuredWeeks: number; suspendedMatches: number; suspendedUntilSeasonEnd: boolean; fitness: number }): string {
+  if (p.suspendedUntilSeasonEnd) return 'SUSPENDED';
+  const notes: string[] = [];
+  if (p.suspendedMatches > 0) notes.push(`SUSP ${p.suspendedMatches}`);
+  if (p.injuredWeeks > 0) notes.push(`INJ ${p.injuredWeeks}w`);
+  if (notes.length > 0) return notes.join(' ');
   if (p.fitness < 60) return 'TIRED';
   return '';
 }
@@ -493,6 +547,21 @@ function shortName(name: string): string {
 function fitClass(p: Player, slotPos: Player['pos']): string {
   const fit = posFit(p.pos, slotPos);
   return fit === 'NATURAL' ? 'fit-nat' : fit === 'ADJACENT' ? 'fit-adj' : 'fit-wrong';
+}
+
+/** Plain-English breakdown of the position/form-adjusted context rating. */
+function contextTitle(p: Player, slotPos: Player['pos']): string {
+  const fit = posFit(p.pos, slotPos);
+  const role =
+    fit === 'NATURAL'
+      ? 'natural role 0'
+      : `${fit === 'ADJACENT' ? 'out of role' : 'wrong line'} ${fitPenalty(p.pos, slotPos)}`;
+  return `OVR ${p.ovr} · form ${p.formArrow} · ${role} = context rating ${slotOvr(p, slotPos)}`;
+}
+
+/** OVR cell: true base OVR in bold, position/form-adjusted context rating bracketed. */
+function ovrCellHtml(p: Player, slotPos: Player['pos']): string {
+  return `<b>${p.ovr}</b> <span class="muted" title="${contextTitle(p, slotPos)}">(${slotOvr(p, slotPos)})</span>`;
 }
 
 /** Flat green tactics pitch: white markings only, slots are buttons on top. */
@@ -530,10 +599,11 @@ function slotChipHtml(
     fit === 'NATURAL'
       ? ''
       : `<span class="slot-badge badge-${fit === 'ADJACENT' ? 'adj' : 'wrong'}">${fit === 'ADJACENT' ? 'OUT OF ROLE' : 'WRONG LINE'} ${fitPenalty(p.pos, slotPos)}</span>`;
-  return `<button class="pitch-slot ${fitClass(p, slotPos)}${sel}${sug}" style="${style}" data-action="slot:${index}">
+  return `<button class="pitch-slot ${fitClass(p, slotPos)}${sel}${sug}" style="${style}" data-action="slot:${index}" title="${contextTitle(p, slotPos)}">
     <span class="slot-pos">${slotPos}${p.pos !== slotPos ? ` <i>(${p.pos})</i>` : ''}</span>
     <span class="slot-name">${shortName(p.name)}</span>
-    <span class="slot-meta">${slotOvr(p, slotPos)} · ${p.formArrow} · ${Math.round(p.fitness)}%</span>
+    <span class="slot-meta">${p.ovr} (${slotOvr(p, slotPos)})</span>
+    <span class="slot-meta">${p.formArrow} · ${Math.round(p.fitness)}%</span>
     ${badge}
   </button>`;
 }
@@ -542,10 +612,36 @@ function rowFitClass(fit: 'NATURAL' | 'ADJACENT' | 'WRONG'): string {
   return fit === 'NATURAL' ? ' row-fit-nat' : fit === 'ADJACENT' ? ' row-fit-adj' : '';
 }
 
-/** Name cell shared by both squad tables, with an optional leading star and status badges. */
-function playerNameCell(p: Player, star: string): string {
-  const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0;
-  return `${star}${p.name}${p.transferable ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}${unavailable ? ' <span class="muted">[OUT]</span>' : ''}`;
+/** Red badge marking a player banned until the end of the season after an FA scandal. */
+function suspendedBadge(title = 'Banned until the end of the season — cannot play, be listed or be transferred'): string {
+  return `<span class="badge-suspended" title="${title}">SUSPENDED</span>`;
+}
+
+/** Petroleum-green badge marking a youth academy call-up promoted after a season-long ban. */
+function academyBadge(): string {
+  return `<span class="badge-academy" title="Promoted from the youth academy after a season-long ban">ACADEMY</span>`;
+}
+
+/** Blue badge marking a recent signing for the next few matchdays (never on academy call-ups). */
+function newSigningBadge(): string {
+  return `<span class="badge-new" title="Recent signing — signed in the last transfer window">NEW</span>`;
+}
+
+/** Name cell shared by both squad tables, with status badges and an optional NEW signing badge. */
+function playerNameCell(p: Player, showNew = false): string {
+  const fresh = showNew && !p.fromAcademy && (p.newSigningMatches ?? 0) > 0 ? ` ${newSigningBadge()}` : '';
+  const academy = p.fromAcademy ? ` ${academyBadge()}` : '';
+  const banned = p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : '';
+  const listed = p.transferable ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : '';
+  const injured =
+    p.injuredWeeks > 0
+      ? ` <span class="badge-injured" title="Injured — out for ${p.injuredWeeks} week${p.injuredWeeks === 1 ? '' : 's'}">INJURED</span>`
+      : '';
+  const sentOff =
+    p.suspendedMatches > 0
+      ? ` <span class="badge-sent-off" title="Suspended for ${p.suspendedMatches} match${p.suspendedMatches === 1 ? '' : 'es'}">SENT OFF</span>`
+      : '';
+  return `${p.name}${fresh}${academy}${banned}${listed}${injured}${sentOff}`;
 }
 
 /** Stat cells shared by both squad tables (AGE through STATUS; POS/NAME/TRANSFERABLE are separate). */
@@ -556,13 +652,13 @@ function playerCellsHtml(p: Player, ovrCell: string): string {
     <td class="num">${Math.round(p.morale)}</td>
     <td class="num">${p.formArrow}</td>
     <td class="num">${money(p.value)}</td>
-    <td class="num">${money(p.wage)}</td>
+    <td class="num">${money(transferSalary(p))}</td>
     <td class="num">${p.apps}</td>
     <td class="num">${p.goals}</td>
     <td>${statusOf(p)}</td>`;
 }
 
-const SQUAD_COL_WIDTHS = ['45px', '132px', '26px', '40px', '26px', '26px', '28px', '48px', '48px', '26px', '26px', '46px', '72px'];
+const SQUAD_COL_WIDTHS = ['45px', '132px', '26px', '40px', '26px', '26px', '28px', '48px', '48px', '26px', '26px', '46px', '116px'];
 
 /** Identical colgroup for both squad tables so the columns line up. */
 function squadColsHtml(): string {
@@ -570,33 +666,33 @@ function squadColsHtml(): string {
 }
 
 /** Identical header row for both squad tables — single POS column, no duplicate SLOT column. */
-function squadHeadHtml(activeSlot: boolean): string {
+function squadHeadHtml(activeSlotPos: Player['pos'] | null): string {
+  const ovrTitle = `Bold = true OVR (base skill, never altered by form or fitness). Brackets = position + form adjusted context rating${
+    activeSlotPos ? ` for the selected ${activeSlotPos} slot` : ''
+  }.`;
   return `<thead><tr>
-    <th>POS</th><th>NAME</th><th class="num">AGE</th><th class="num">${activeSlot ? 'SLOT OVR' : 'OVR'}</th>
+    <th>POS</th><th>NAME</th><th class="num">AGE</th><th class="num" title="${ovrTitle}">OVR</th>
     <th class="num">FIT</th><th class="num">MOR</th><th class="num">FORM</th><th class="num">VALUE</th><th class="num">WAGE</th>
-    <th class="num">APP</th><th class="num">GLS</th><th>STATUS</th><th>TRANSFERABLE</th>
+    <th class="num">APP</th><th class="num">GLS</th><th>STATUS</th><th>LIST / RELEASE</th>
   </tr></thead>`;
 }
 
+/** Transfer-list toggle plus a RELEASE button; both frozen for season-banned players. */
 function transferCell(p: Player): string {
-  return `<td><button class="mini${p.transferable ? ' active' : ''}" data-action="transferable:${p.id}" title="${
-    p.transferable ? 'Take off the transfer list' : 'Offer to other clubs — only transferable players attract bids'
-  }">${p.transferable ? 'ON' : 'OFF'}</button></td>`;
+  const frozenTip = 'Banned until the end of the season — cannot be listed, transferred or released';
+  const frozen = p.suspendedUntilSeasonEnd;
+  const toggleTitle = frozen
+    ? frozenTip
+    : p.transferable
+      ? 'Take off the transfer list'
+      : 'Offer to other clubs — only transferable players attract bids';
+  const releaseTitle = frozen ? frozenTip : `Release ${p.name} to the free agents pool — frees a squad slot`;
+  return `<td class="squad-actions"><button class="mini${p.transferable ? ' active' : ''}" data-action="transferable:${
+    p.id
+  }" ${frozen ? 'disabled' : ''} title="${toggleTitle}">${p.transferable ? 'ON' : 'OFF'}</button> <button class="mini" data-action="release:${
+    p.id
+  }" ${frozen ? 'disabled' : ''} title="${releaseTitle}">RELEASE</button></td>`;
 }
-
-/** Formation roles a bench player genuinely covers for the ★ star (same position family). */
-const STAR_ROLES: Record<Pos, Pos[]> = {
-  GK: ['GK'],
-  LB: ['LB'],
-  CB: ['CB'],
-  RB: ['RB'],
-  LM: ['LM', 'LW'],
-  CM: ['CM'],
-  RM: ['RM', 'RW'],
-  LW: ['LW', 'LM'],
-  ST: ['ST'],
-  RW: ['RW', 'RM'],
-};
 
 /** Best pitch slot for a bench player: largest net OVR gain over the current occupant. */
 function suggestSlotFor(p: Player): number | null {
@@ -661,13 +757,83 @@ function assistPanelHtml(club: Team): string {
         <span class="assist-badge assist-${e.status.toLowerCase()}">${e.status}</span></div>`,
     )
     .join('');
-  if (!pendingRows && !logRows) return '<div class="muted small">No changes recommended — the XI picks itself.</div>';
+  const assignedTraining = pointsCommitted(state.training);
+  const freeTraining = TEAM_TRAINING_POINTS - assignedTraining;
+  const trainingNeeded = freeTraining > 0 || (!ui.trainingVisited && assignedTraining === 0);
+  const trainingText =
+    !ui.trainingVisited && assignedTraining === 0
+      ? `TRAINING NOT SET — all ${TEAM_TRAINING_POINTS} team training points are unassigned. Set your weekly programme on the Training tab.`
+      : `TRAINING — ${freeTraining} of ${TEAM_TRAINING_POINTS} team training points are still unassigned.`;
+  const trainingRow =
+    trainingNeeded && !ui.trainingReminderIgnored
+      ? `<div class="assist-row assist-urgent assist-training"><span>${esc(trainingText)}</span>
+        <span class="assist-btns"><button data-action="train-open" title="Switch to the Training tab and assign your points">TO TRAINING</button> <button data-action="train-ignore" title="Dismiss this training reminder">IGNORE</button></span></div>`
+      : '';
+  const trainingIgnoredRow =
+    trainingNeeded && ui.trainingReminderIgnored
+      ? `<div class="assist-row assist-resolved"><span>TRAINING — reminder dismissed</span><span class="assist-badge assist-ignored">IGNORED</span></div>`
+      : '';
+  if (!pendingRows && !logRows && !trainingRow && !trainingIgnoredRow) {
+    return '<div class="muted small">No changes recommended — the XI picks itself.</div>';
+  }
   const batchRow =
     pending.length === 0
       ? ''
       : `<div class="assist-row assist-batch"><span>${pending.length} PENDING RECOMMENDATION${pending.length === 1 ? '' : 'S'}</span>
         <span class="assist-btns"><button data-action="assist-accept-all" title="Apply every pending recommendation">ACCEPT ALL</button> <button data-action="assist-reject-all" title="Dismiss every pending recommendation">REJECT ALL</button></span></div>`;
-  return `${batchRow}${pendingRows}${logRows}`;
+  return `${trainingRow}${trainingIgnoredRow}${batchRow}${pendingRows}${logRows}`;
+}
+
+/** Line-rating colour: green 70+, amber 60-69, red below 60. */
+function xiStrengthColor(v: number): string {
+  if (v >= 70) return '#008000';
+  if (v >= 60) return '#d4a017';
+  return '#c00000';
+}
+
+function xiFitnessColor(v: number): string {
+  return v >= 85 ? '#008000' : v >= 70 ? '#c08000' : '#c00000';
+}
+
+function xiTrackHtml(value: number, color: string): string {
+  const pct = Math.max(0, Math.min(100, value));
+  return `<div class="xi-track"><div class="xi-fill" style="width:${pct}%;background:${color}"></div></div>`;
+}
+
+/** Compact Win98 panel under the pitch: live line ratings, XI OVR, fitness and injury risk. */
+function xiSummaryHtml(team: Team): string {
+  const s = xiSummary(team, state.startingXI, state.formation);
+  const lineRow = (key: 'DEF' | 'MID' | 'ATT', value: number): string => `<div class="xi-row">
+      <span class="xi-key">${key}</span>
+      ${xiTrackHtml(value, xiStrengthColor(value))}
+      <span class="xi-val mono">${value}</span>
+    </div>`;
+  const riskText = s.injuryRisk === 'MODERATE' ? 'MOD' : s.injuryRisk;
+  return `<div class="panel xi-panel">
+    <div class="xi-head">
+      <h2>STARTING XI STRENGTH</h2>
+      <span class="xi-risk-label">INJURY RISK</span>
+      <span class="xi-pill xi-risk-${s.injuryRisk.toLowerCase()}">${riskText}</span>
+    </div>
+    <div class="xi-row xi-gk">
+      <span class="xi-key xi-gk-badge">GK</span>
+      ${xiTrackHtml(s.gk, xiStrengthColor(s.gk))}
+      <span class="xi-val mono">${s.gk}</span>
+    </div>
+    ${lineRow('DEF', s.def)}
+    ${lineRow('MID', s.mid)}
+    ${lineRow('ATT', s.att)}
+    <div class="xi-foot">
+      <div class="xi-mini">
+        <div class="xi-mini-head"><span title="Average position + form adjusted context rating across the starting XI">XI OVR</span><span class="mono">${s.overall}</span></div>
+        ${xiTrackHtml(s.overall, xiStrengthColor(s.overall))}
+      </div>
+      <div class="xi-mini">
+        <div class="xi-mini-head"><span>FITNESS %</span><span class="mono">${s.fitness}%</span></div>
+        ${xiTrackHtml(s.fitness, xiFitnessColor(s.fitness))}
+      </div>
+    </div>
+  </div>`;
 }
 
 function squadHtml(): string {
@@ -679,27 +845,6 @@ function squadHtml(): string {
   const activeSlot = sel !== null ? slots[sel] : null;
   const squad = club.squad.slice().sort((a, b) => POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr);
   const bench = squad.filter((p) => !xi.has(p.id));
-
-  // Best available bench option for the slot being edited (natural fit preferred).
-  let bestForSlot: Player | null = null;
-  if (activeSlot) {
-    const fit = bench.filter((p) => p.injuredWeeks === 0 && p.suspendedMatches === 0);
-    const natural = fit.filter((p) => posFit(p.pos, activeSlot.pos) === 'NATURAL');
-    const pool = natural.length > 0 ? natural : fit;
-    bestForSlot =
-      pool.slice().sort((a, b) => slotOvr(b, activeSlot.pos) - slotOvr(a, activeSlot.pos) || b.ovr - a.ovr)[0] ?? null;
-  }
-
-  // A bench player earns a star only when the formation actually has a role in his position family.
-  const beatsAnyStarter = (p: Player): boolean => {
-    const eligible = STAR_ROLES[p.pos];
-    return slots.some((slot, i) => {
-      if (!eligible.includes(slot.pos)) return false;
-      const occ = resolved.assigned[i];
-      if (!occ) return false;
-      return slotOvr(p, slot.pos) > slotOvr(occ, slot.pos);
-    });
-  };
 
   const xiRows = slots
     .map((slot, i) => {
@@ -714,12 +859,10 @@ function squadHtml(): string {
           <td colspan="11"></td>
         </tr>`;
       }
-      const ovrCell = activeSlot
-        ? `<b>${slotOvr(p, slot.pos)}</b> <span class="muted">(${p.ovr})</span>`
-        : `<b>${p.ovr}</b>`;
+      const ovrCell = ovrCellHtml(p, slot.pos);
       return `<tr class="${rowCls}">
         <td><b>${slot.pos}</b>${p.pos !== slot.pos ? ` <span class="muted">(${p.pos})</span>` : ''}</td>
-        <td>${playerNameCell(p, '')}</td>
+        <td>${playerNameCell(p, true)}</td>
         ${playerCellsHtml(p, ovrCell)}
         ${transferCell(p)}
       </tr>`;
@@ -729,26 +872,16 @@ function squadHtml(): string {
   const benchRows =
     bench
       .map((p) => {
-        const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0;
+        const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd;
         const fit = activeSlot ? posFit(p.pos, activeSlot.pos) : null;
         const cls = activeSlot && !unavailable && fit ? rowFitClass(fit) : '';
         const staged = ui.benchSel === p.id ? ' row-picked' : '';
         const pickable = !unavailable ? ' pickable' : '';
         const action = !unavailable ? ` data-action="bench:${p.id}"` : '';
-        const starredBest = activeSlot !== null && bestForSlot?.id === p.id;
-        const starred = starredBest || (!unavailable && beatsAnyStarter(p));
-        const ovrCell =
-          activeSlot && !unavailable
-            ? `<b>${slotOvr(p, activeSlot.pos)}</b> <span class="muted">(${p.ovr})</span>`
-            : `<b>${p.ovr}</b>`;
-        const star = starred
-          ? `<span class="star" title="${
-              starredBest ? 'Best available replacement for this slot' : 'Rated above a current starter in a role your formation uses'
-            }">★</span>`
-          : '';
+        const ovrCell = ovrCellHtml(p, activeSlot && !unavailable ? activeSlot.pos : p.pos);
         return `<tr class="${cls}${staged}${pickable}"${action}>
           <td>${p.pos}</td>
-          <td>${playerNameCell(p, star)}</td>
+          <td>${playerNameCell(p, true)}</td>
           ${playerCellsHtml(p, ovrCell)}
           ${transferCell(p)}
         </tr>`;
@@ -758,9 +891,13 @@ function squadHtml(): string {
   const chips = slots
     .map((slot, i) => slotChipHtml(slot.pos, resolved.assigned[i], i, sel === i, !!ui.benchSel && sel === i))
     .join('');
+  const warningsKey = resolved.warnings.join('|');
+  const notesClosed = ui.lineupNotesClosed === warningsKey;
   const warnings =
-    resolved.warnings.length > 0
-      ? `<div class="warn-box"><b>LINE-UP NOTES</b>${resolved.warnings.map((w) => `<div>• ${esc(w)}</div>`).join('')}</div>`
+    resolved.warnings.length > 0 && !notesClosed
+      ? `<div class="warn-box"><div class="warn-head"><b>LINE-UP NOTES</b><button class="mini warn-close" data-action="close-lineup-notes" title="Close line-up notes">× CLOSE</button></div>${resolved.warnings
+          .map((w) => `<div>• ${esc(w)}</div>`)
+          .join('')}</div>`
       : '';
   const benchStaged = ui.benchSel ? club.squad.find((p) => p.id === ui.benchSel) ?? null : null;
   const slotHint =
@@ -772,10 +909,11 @@ function squadHtml(): string {
   const legend = benchStaged
     ? 'The sub is staged and his best slot is highlighted on the pitch. Click the highlighted slot to complete the swap, or click another sub.'
     : activeSlot
-      ? '<span class="legend-nat">NATURAL ROLE</span> <span class="legend-adj">OUT OF ROLE (−5)</span> <span class="legend-star">★ BEST REPLACEMENT</span>'
-      : 'Click a sub to highlight his best pitch slot, then click the highlighted slot to complete the swap. Or click a pitch slot first and pick from the bench. ★ = reserve rated above the current starter in a role your formation uses.';
+      ? '<span class="legend-nat">NATURAL ROLE</span> <span class="legend-adj">OUT OF ROLE (−5)</span>'
+      : 'Click a sub to highlight his best pitch slot, then click the highlighted slot to complete the swap. Or click a pitch slot first and pick from the bench.';
 
   const assistHtml = assistPanelHtml(club);
+  const strengthHtml = xiSummaryHtml(club);
 
   return `<div class="squad-layout">
       <div class="panel squad-pitch-panel">
@@ -790,6 +928,7 @@ function squadHtml(): string {
         </div>
         <div class="muted small">${FORMATION_BLURB[state.formation]} — ${MENTALITY_BLURB[state.mentality]}</div>
         <div class="pitch-board">${PITCH_BG}${chips}</div>
+        ${strengthHtml}
         <div class="muted small">${legend}</div>
         ${warnings}
       </div>
@@ -797,13 +936,13 @@ function squadHtml(): string {
         <div class="panel">
           <h2>STARTING XI (${resolved.xi.length}) — BUDGET ${money(state.budget)} ${slotHint}</h2>
           <div class="table-scroll xi-scroll">
-            <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(!!activeSlot)}<tbody>${xiRows}</tbody></table>
+            <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(activeSlot ? activeSlot.pos : null)}<tbody>${xiRows}</tbody></table>
           </div>
         </div>
         <div class="panel">
           <h2>BENCH / RESERVES (${bench.length})</h2>
           <div class="table-scroll bench-scroll">
-            <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(!!activeSlot)}<tbody>${benchRows}</tbody></table>
+            <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(activeSlot ? activeSlot.pos : null)}<tbody>${benchRows}</tbody></table>
           </div>
         </div>
         <div class="panel assist-panel">
@@ -819,7 +958,8 @@ function leagueHtml(): string {
   const rows = table
     .map((r, i) => {
       const t = teamById(state.league, r.teamId);
-      const cls = r.teamId === state.clubId ? 'row-me' : i >= 17 ? 'row-releg' : '';
+      const zone = i < 4 ? 'row-cl' : i === 4 ? 'row-uel' : i >= 17 ? 'row-releg' : '';
+      const cls = [r.teamId === state.clubId ? 'row-me' : '', zone].filter(Boolean).join(' ');
       return `<tr class="${cls}">
         <td class="num">${i + 1}</td><td>${t.name}</td>
         <td class="num">${r.played}</td><td class="num">${r.won}</td><td class="num">${r.drawn}</td><td class="num">${r.lost}</td>
@@ -828,17 +968,29 @@ function leagueHtml(): string {
     })
     .join('');
 
-  const lastMd = Math.min(38, Math.max(1, state.matchday - 1));
-  const lastFixtures = fixturesForMatchday(state.league, lastMd);
-  const played = lastFixtures.length > 0 && lastFixtures.every((f) => f.played);
-  const results = lastFixtures
-    .map((f) => {
-      const h = teamById(state.league, f.homeId);
-      const a = teamById(state.league, f.awayId);
-      const score = f.played ? `${f.hg}-${f.ag}` : 'v';
-      return `<tr><td>${h.name}</td><td class="num"><b>${score}</b></td><td>${a.name}</td></tr>`;
+  // Last three fully played rounds, newest first — derived from live fixtures so a new run resets cleanly.
+  const recentMds = completedMatchdays(state.league).slice(-3).reverse();
+  const resultRows = recentMds
+    .map((md) => {
+      const lines = fixturesForMatchday(state.league, md)
+        .map((f) => {
+          const h = teamById(state.league, f.homeId);
+          const a = teamById(state.league, f.awayId);
+          const mine = f.homeId === state.clubId || f.awayId === state.clubId ? ' class="row-me"' : '';
+          return `<tr${mine}><td class="results-team" title="${esc(h.name)}">${esc(h.name)}</td><td class="results-score"><b>${f.hg}-${f.ag}</b></td><td class="results-team" title="${esc(a.name)}">${esc(a.name)}</td></tr>`;
+        })
+        .join('');
+      return `<tr class="results-md-row"><td colspan="3">MATCHDAY ${md}</td></tr>${lines}`;
     })
     .join('');
+  const resultsHtml =
+    resultRows.length > 0
+      ? `<table class="grid results-table">
+          <colgroup><col style="width:39%"><col style="width:22%"><col style="width:39%"></colgroup>
+          <thead><tr><th>HOME</th><th class="results-score">SCORE</th><th>AWAY</th></tr></thead>
+          <tbody>${resultRows}</tbody>
+        </table>`
+      : '<div class="muted">No matches played yet.</div>';
 
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
@@ -848,12 +1000,13 @@ function leagueHtml(): string {
           <th class="num">#</th><th>CLUB</th><th class="num">P</th><th class="num">W</th><th class="num">D</th><th class="num">L</th>
           <th class="num">GF</th><th class="num">GA</th><th class="num">GD</th><th class="num">PTS</th>
         </tr></thead><tbody>${rows}</tbody></table>
+        <div class="muted small" style="margin-top:4px">Blue 1st–4th: Champions League · Orange 5th: Europa League · Red 18th–20th: Relegation</div>
       </div>
     </div>
     <div class="col" style="min-width:320px">
-      <div class="panel">
-        <h2>${played ? `MATCHDAY ${lastMd} RESULTS` : `MATCHDAY ${state.matchday} FIXTURES`}</h2>
-        <table class="grid"><tbody>${results}</tbody></table>
+      <div class="panel results-panel">
+        <h2>LAST 3 MATCHDAYS — RESULTS</h2>
+        ${resultsHtml}
       </div>
     </div>
   </div>`;
@@ -868,6 +1021,22 @@ function xiTag(p: Player, xiIds: Set<string>): string {
 
 function transfersHtml(): string {
   const open = isWindowOpen(state);
+  const freeUsed = freeAgentSigningsUsed(state);
+  const freeCapReached = freeAgentCapReached(state);
+  const freeCapTip = `Free-agent cap reached: ${freeUsed}/${FREE_AGENT_WINDOW_CAP} signed this transfer window. Pay a transfer fee to add more players.`;
+  const freeCapAlertSig = `${state.season}|${open}|${freeUsed}`;
+  const freeCapAlertHtml =
+    ui.freeCapAlertClosed === freeCapAlertSig
+      ? ''
+      : `<div class="warn-box transfer-alert"><div class="warn-head"><b>${
+          freeCapReached
+            ? `FREE-AGENT CAP REACHED (${freeUsed}/${FREE_AGENT_WINDOW_CAP})`
+            : `FREE-AGENT LIMIT (${freeUsed}/${FREE_AGENT_WINDOW_CAP})`
+        }</b><button class="mini warn-close" data-action="close-free-cap-alert" title="Close free-agent limit alert">× CLOSE</button></div>${esc(
+          freeCapReached
+            ? freeCapTip
+            : `Max ${FREE_AGENT_WINDOW_CAP} free-agent signings per transfer window (${freeUsed}/${FREE_AGENT_WINDOW_CAP} used). Further additions need a transfer fee.`,
+        )}</div>`;
   const rows = listTargets(state, ui.filter);
   const total = marketTotal(state, ui.filter.mode);
   const club = currentClub(state);
@@ -884,7 +1053,7 @@ function transfersHtml(): string {
             const p = club.squad.find((x) => x.id === o.playerId);
             if (!p) return '';
             const buyer = teamById(state.league, o.fromClubId);
-            return `<tr><td>${p.name} ${xiTag(p, xiIds)}${p.transferable || p.listed ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
+            return `<tr><td>${p.name} ${xiTag(p, xiIds)}${p.transferable || p.listed ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}${p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
               <td><button data-action="offer-accept:${o.id}">ACCEPT</button> <button data-action="offer-counter:${o.id}" title="Demand a higher fee">COUNTER</button> <button data-action="offer-reject:${o.id}">REJECT</button></td></tr>`;
           })
           .join('')}</tbody></table>`;
@@ -898,45 +1067,52 @@ function transfersHtml(): string {
       const blockedTip = 'This club has blacklisted you for the rest of the season';
       const refusesTip = 'Refuses to drop into a relegation battle — he will not discuss terms';
       const lockedTip = "Joined in last transfer window. Won't move again";
+      const suspendedTip = 'Banned until the end of the season after an FA scandal — cannot be transferred';
       const ownTip = 'Already in your squad — not available to buy';
       const rumourTip = rumour ? (rumour.bid !== null ? `Rival bid ${money(rumour.bid)}` : 'Passive interest — window closed') : '';
       const status = r.mine
-        ? `<span class="badge-own" title="${ownTip}">CURRENTLY WITH US</span>`
-        : r.free
-          ? 'Free Agent'
-          : r.locked
-            ? 'LOCKED'
-            : rumour
-              ? `${rumour.rivalName} ${rumour.offer ? 'made an offer' : 'shows interest'}`
-              : r.listed
-                ? 'Listed'
-                : '';
+        ? `<span class="badge-own" title="${ownTip}">P1 SQUAD</span>`
+        : r.suspended
+          ? suspendedBadge(suspendedTip)
+          : r.free
+            ? 'Free Agent'
+            : r.locked
+              ? 'LOCKED'
+              : rumour
+                ? `${rumour.rivalName} ${rumour.offer ? 'made an offer' : 'shows interest'}`
+                : r.listed
+                  ? 'Listed'
+                  : '';
       const action = r.mine
         ? '<span class="muted">—</span>'
-        : !open
-          ? '<span class="muted">CLOSED</span>'
-          : refuses
-            ? `<span class="badge-refuses" title="${refusesTip}">REFUSES</span>`
-            : r.blocked
-              ? `<span class="badge-refuses" title="${blockedTip}">BLACKLISTED</span>`
-              : r.locked
-                ? `<span class="badge-locked" title="${lockedTip}">LOCKED</span>`
-                : r.free
-                  ? `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your budget">SIGN FREE</button>`
-                  : `<button data-action="bid:${p.id}" title="Pay ${money(fee)} + ${money(r.salary)} salary">PAY TRANSFER FEE</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE AN OFFER</button>`;
+        : r.suspended
+          ? suspendedBadge(suspendedTip)
+          : !open
+            ? '<span class="muted">CLOSED</span>'
+            : refuses
+              ? `<span class="badge-refuses" title="${refusesTip}">REFUSES</span>`
+              : r.blocked
+                ? `<span class="badge-refuses" title="${blockedTip}">BLACKLISTED</span>`
+                : r.locked
+                  ? `<span class="badge-locked" title="${lockedTip}">LOCKED</span>`
+                  : r.free
+                    ? freeCapReached
+                      ? `<button disabled title="${freeCapTip}">SIGN FREE</button> <span class="badge-locked" title="${freeCapTip}">CAP ${freeUsed}/${FREE_AGENT_WINDOW_CAP}</span>`
+                      : `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your budget">SIGN FREE</button>`
+                    : `<button data-action="bid:${p.id}" title="Pay ${money(fee)} + ${money(r.salary)} salary">PAY TRANSFER FEE</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE AN OFFER</button>`;
       const rowCls = [
         ui.targetId === p.id ? 'row-target' : '',
-        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked ? 'row-locked' : '',
+        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked || r.suspended ? 'row-locked' : '',
       ]
         .filter(Boolean)
         .join(' ');
       return `<tr class="${rowCls}">
-        <td>${p.name}${r.listed ? ' <span class="badge-listed" title="Transfer-listed by their club">LISTED</span>' : ''}</td>
+        <td>${p.name}${r.listed ? ' <span class="badge-listed" title="Transfer-listed by their club">LISTED</span>' : ''}${r.mine && r.suspended ? ` ${suspendedBadge(suspendedTip)}` : ''}</td>
         <td>${p.pos}</td><td class="num">${p.age}</td><td class="num"><b>${p.ovr}</b></td>
         <td>${r.clubName}</td>
         <td class="num">${r.mine ? '—' : money(fee)}</td>
         <td class="num">${money(r.salary)}</td>
-        <td${status ? (rumour ? ` title="${rumourTip}"` : r.locked ? ` title="${lockedTip}"` : '') : ' class="muted"'}>${status || '—'}</td>
+        <td${status ? (rumour ? ` title="${rumourTip}"` : r.locked ? ` title="${lockedTip}"` : r.suspended ? ` title="${suspendedTip}"` : '') : ' class="muted"'}>${status || '—'}</td>
         <td>${action}</td>
       </tr>`;
     })
@@ -1018,7 +1194,7 @@ function transfersHtml(): string {
           <button class="${ui.filter.listedOnly ? 'active' : ''}" data-action="toggle-listed" title="Only show transfer-listed players — they accept lower fees and softer wages">LISTED</button>
           <button data-action="clear-filters" title="Reset role, market, max value, budget, tactic, listed filter and sorting">CLEAR FILTERS</button>
         </div>
-        <div class="muted small" style="margin-bottom:4px">STATUS mirrors the Rival Transfers panel. <span class="badge-listed">LISTED</span> = transfer-listed by their club (cheaper fees, softer wages). <span class="badge-own">CURRENTLY WITH US</span> = your own squad, not for sale. SALARY is deducted from your budget alongside the fee. <span class="badge-refuses">BLACKLISTED</span> = club has blacklisted you for the season — bottom-five relegation rivals may do this the moment you bid.${open ? ' <span class="badge-refuses">REFUSES</span> = will not join a relegation battle. <span class="badge-locked">LOCKED</span> = already moved this window.' : ''}</div>
+        ${freeCapAlertHtml}
         <table class="grid"><thead><tr>
           <th>NAME</th><th>POS</th><th class="num">AGE</th>
           <th class="num sortable" data-action="sort:ovr" title="Sort by OVR">OVR${sortArrow('ovr')}</th>
@@ -1031,6 +1207,17 @@ function transfersHtml(): string {
       </div>
     </div>
     <div class="col" style="min-width:320px;max-width:460px">
+      <div class="panel">
+        <h2>STATUS LEGEND</h2>
+        <div class="status-legend">
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-listed">LISTED</span></span><span>Transfer-listed by their club — cheaper fees, softer wages.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-own">P1 SQUAD</span></span><span>Your own squad, not for sale.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-suspended">SUSPENDED</span></span><span>Banned until the end of the season after an FA scandal — no transfer.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">BLACKLISTED</span></span><span>Club has blacklisted you for the rest of the season — bottom-five relegation rivals may do this the moment you bid.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">REFUSES</span></span><span>Will not join a relegation battle.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-locked">LOCKED</span></span><span>Already moved this window — won't move again.</span></div>
+        </div>
+      </div>
       <div class="panel">
         <h2>RIVAL TRANSFERS / RUMOURS</h2>
         <div class="muted small" style="margin-bottom:4px">Relegation rivals circling the same targets. VIEW jumps to the player; PAY TRANSFER FEE gazumps them at the asking price. Rival offers only appear while the window is open.</div>
@@ -1299,6 +1486,9 @@ function offerBodyHtml(): string {
     matchesLeft: TOTAL_MATCHDAYS + 1 - state.matchday,
   });
   const fact = (k: string, v: string): string => `<tr><th>${k}</th><td class="mono">${v}</td></tr>`;
+  const budgetCell = ui.budgetRevealed
+    ? `<span class="budget-cell"><b class="mono">${money(state.budget)}</b> <button class="mini budget-toggle" data-action="toggle-budget" title="Mask the starting transfer budget again">HIDE</button></span>`
+    : `<span class="budget-cell"><span class="budget-mask" aria-label="Transfer budget hidden">£?,???</span> <button class="mini budget-toggle" data-action="toggle-budget" title="Reveal the starting transfer budget for this roll">SHOW</button></span>`;
   return `<div class="offer">
     <div class="offer-letter">
       <div class="offer-greeting">${esc(brief.greeting)}</div>
@@ -1308,7 +1498,7 @@ function offerBodyHtml(): string {
     <table class="grid offer-facts">
       ${fact('LEAGUE POSITION', `${ordinal(pos)} of 20`)}
       ${fact('POINTS FROM SAFETY', `${fromSafety > 0 ? '+' : ''}${fromSafety}`)}
-      ${fact('TRANSFER BUDGET', money(state.budget))}
+      <tr><th>TRANSFER BUDGET</th><td class="mono">${budgetCell}</td></tr>
       ${fact('CITY MOOD', mood)}
       ${fact('BOARD TRUST', `${state.boardTrust}%`)}
       ${fact('REALISTIC SURVIVAL ODDS', `${brief.oddsPct}%`)}
@@ -1340,7 +1530,7 @@ function deadlineBody(): string {
     html +=
       '<table class="grid dialog-list"><thead><tr><th>VETERAN</th><th>POS</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">WAGE</th><th></th></tr></thead><tbody>';
     for (const p of specials) {
-      html += `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.age}</td><td class="num">${p.ovr}</td><td class="num">${money(p.wage)}/wk</td>
+      html += `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.age}</td><td class="num">${p.ovr}</td><td class="num">${money(transferSalary(p))}/wk</td>
         <td><button data-action="sign:${p.id}">SIGN</button></td></tr>`;
     }
     html += '</tbody></table>';
@@ -1460,9 +1650,41 @@ function handleAction(action: string): void {
     case 'tab':
       if (ui.session) return;
       ui.tab = arg as TabKey;
+      if (ui.tab === 'training') ui.trainingVisited = true;
       ui.selSlot = null;
       ui.benchSel = null;
       ui.targetId = null;
+      render();
+      return;
+    case 'toggle-budget':
+      ui.budgetRevealed = !ui.budgetRevealed;
+      render();
+      return;
+    case 'train-open':
+      if (ui.session) return;
+      ui.tab = 'training';
+      ui.trainingVisited = true;
+      ui.selSlot = null;
+      ui.benchSel = null;
+      ui.targetId = null;
+      render();
+      return;
+    case 'train-ignore':
+      ui.trainingReminderIgnored = true;
+      render();
+      return;
+    case 'dismiss-scandal':
+      ui.scandalSeen = true;
+      render();
+      return;
+    case 'close-lineup-notes': {
+      const club = currentClub(state);
+      ui.lineupNotesClosed = resolveXI(club, state.startingXI, state.formation).warnings.join('|');
+      render();
+      return;
+    }
+    case 'close-free-cap-alert':
+      ui.freeCapAlertClosed = `${state.season}|${isWindowOpen(state)}|${freeAgentSigningsUsed(state)}`;
       render();
       return;
     case 'crt':
@@ -1494,6 +1716,17 @@ function handleAction(action: string): void {
       persist();
       render();
       return;
+    case 'release': {
+      const text = releasePlayer(state, arg);
+      persist();
+      ui.selSlot = null;
+      ui.benchSel = null;
+      ui.assistLog = ui.assistLog.filter((e) => e.outId !== arg && e.inId !== arg);
+      ui.assistShown = ui.assistShown.filter((e) => e.outId !== arg && e.inId !== arg);
+      ui.dialog = okDialog('RELEASE PLAYER', text.startsWith('RELEASED:') ? 'warn' : 'info', esc(text));
+      render();
+      return;
+    }
     case 'assist-accept':
       acceptSuggestion(arg);
       return;
@@ -1917,7 +2150,7 @@ function pickPlayer(playerId: string, slotArg?: number): void {
 function selectBench(playerId: string): void {
   const club = currentClub(state);
   const p = club.squad.find((x) => x.id === playerId);
-  if (!p || p.injuredWeeks > 0 || p.suspendedMatches > 0) return;
+  if (!p || p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd) return;
   if (ui.benchSel !== null) {
     // Already staging a sub: clicking another sub re-stages with that player's best slot.
     const newSlot = suggestSlotFor(p);

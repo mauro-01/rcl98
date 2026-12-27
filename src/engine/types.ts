@@ -48,6 +48,7 @@ export interface Player {
   name: string;
   pos: Pos;
   age: number;
+  /** True base overall skill (weighted attributes). Never altered by form, fitness or mood — only by generation and completed training. */
   ovr: number;
   attrs: Attrs;
   /** 0-100. Depletes during matches, recovers weekly. */
@@ -61,6 +62,8 @@ export interface Player {
   wage: number;
   injuredWeeks: number;
   suspendedMatches: number;
+  /** Major-scandal ban: ineligible for selection for the rest of the season. */
+  suspendedUntilSeasonEnd: boolean;
   yellows: number;
   traits: Traits;
   // season stats
@@ -75,6 +78,10 @@ export interface Player {
   /** Manager opt-in: only transferable players attract bids and can be sold. */
   transferable: boolean;
   freeAgent: boolean;
+  /** Youth academy call-up: promoted into the squad after a season-long ban. */
+  fromAcademy: boolean;
+  /** NEW signing badge: matchdays remaining before it expires. 0 or absent = not a recent signing. */
+  newSigningMatches?: number;
 }
 
 export interface Team {
@@ -161,6 +168,17 @@ export interface PendingDrama {
   secondPlayerId: string | null;
 }
 
+/** FA ruling surfaced as a prominent alert on the Overview tab after a doping / betting scandal. */
+export interface ScandalAlert {
+  /** Scandal that fired (`doping` or `betting`). */
+  id: string;
+  title: string;
+  /** Verbatim ruling text naming the banned players and the reason. */
+  text: string;
+  /** Players banned until the end of the season. */
+  playerIds: string[];
+}
+
 export interface LogEntry {
   date: string;
   text: string;
@@ -203,14 +221,16 @@ export interface MatchHistoryEntry {
 export interface MoneyLedger {
   /** Fees received for players sold (accepted bids and counters). */
   transferIn: number;
+  /** Dressing-room fines recovered into the budget. */
+  fines: number;
   /** Fees paid for signings. */
   transferOut: number;
   /** Signing salaries paid from the same budget pool. */
   wages: number;
   /** Specialist doctor fees (Medical Bay and dressing-room events). */
   doctor: number;
-  /** Board grants and any other budget adjustments. */
-  other: number;
+  /** President / board extra-budget grants. */
+  extraBudget: number;
 }
 
 export interface Verdict {
@@ -236,6 +256,8 @@ export interface SaveState {
   budget: number;
   /** Budget at the start of the run (£k), for the Money Movements ledger. */
   startBudget: number;
+  /** Starting rescue budget rolled at run creation (£k). */
+  initialBudget: number;
   ledger: MoneyLedger;
   boardTrust: number;
   /** 0 = calm, 100 = boiling. */
@@ -248,6 +270,10 @@ export interface SaveState {
   offers: IncomingOffer[];
   pendingDrama: PendingDrama | null;
   dramaCooldown: number;
+  /** At most one major scandal (doping / betting) per season. */
+  scandalThisSeason: boolean;
+  /** Latest scandal ruling awaiting acknowledgement on the Overview tab, or null. */
+  scandalAlert: ScandalAlert | null;
   deadlineDone: boolean;
   verdict: Verdict | null;
   log: LogEntry[];
@@ -263,6 +289,8 @@ export interface SaveState {
   blockedClubs: string[];
   /** Append-only ledger of completed moves in this window; moved players are locked for the window. */
   transferLog: TransferRecord[];
+  /** Free-agent signings completed in the current transfer window (capped; resets when a new window opens). */
+  freeAgentSignings: number;
 }
 
 // ---------------------------------------------------------------- live match

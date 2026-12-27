@@ -1,5 +1,5 @@
 import { RNG, mixSeed, useRng } from './rng';
-import { calcOvr, calcValue, calcWage, lineOf, makePlayer } from './generator';
+import { calcOvr, calcValue, lineOf, makePlayer } from './generator';
 import { dateNum, formatDate, WINDOW_CLOSE_NUM, WINDOW_OPEN_NUM } from './dates';
 import { money, sortTable, teamById } from './league';
 import { FORMATION_LAYOUT } from './matchSim';
@@ -39,8 +39,15 @@ export interface TargetRow {
   refuses: boolean;
   /** Player already moved this transfer window — locked, won't move again. */
   locked: boolean;
+  /** Banned until the end of the season after a doping / betting scandal — never transferable. */
+  suspended: boolean;
   /** Player already belongs to the manager's squad — non-purchasable. */
   mine: boolean;
+}
+
+/** Message shown whenever a season-banned player is targeted by any deal. */
+function suspendedText(p: Player): string {
+  return `${p.name} is suspended until the end of the season and cannot be transferred.`;
 }
 
 export type BidOutcome =
@@ -183,6 +190,7 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
         blocked: false,
         refuses: false,
         locked: false,
+        suspended: p.suspendedUntilSeasonEnd,
         mine: false,
       });
     }
@@ -205,6 +213,7 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
           blocked: !mine && blocked,
           refuses: !mine && revealRefusals && refusesToJoin(state, t, p),
           locked: movedThisWindow(state, p.id),
+          suspended: p.suspendedUntilSeasonEnd,
           mine,
         });
       }
@@ -260,6 +269,7 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       blocked: isBlocked(state, club.id),
       refuses: windowOpen(state) && refusesToJoin(state, club, player),
       locked: movedThisWindow(state, player.id),
+      suspended: player.suspendedUntilSeasonEnd,
       mine: false,
     };
   }
@@ -277,19 +287,45 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       blocked: false,
       refuses: false,
       locked: false,
+      suspended: fa.suspendedUntilSeasonEnd,
       mine: false,
     };
   }
   return null;
 }
 
+/** Matchdays a freshly signed player carries the NEW badge in the squad tables. */
+export const NEW_SIGNING_MATCHES = 4;
+
+/** Hard cap on free-agent signings per transfer window — extra additions must cost a transfer fee. */
+export const FREE_AGENT_WINDOW_CAP = 2;
+
+/** Free-agent signings already completed in the current transfer window. */
+export function freeAgentSigningsUsed(state: SaveState): number {
+  return state.freeAgentSignings ?? 0;
+}
+
+/** True once the 2-free-agent window cap has been reached. */
+export function freeAgentCapReached(state: SaveState): boolean {
+  return freeAgentSigningsUsed(state) >= FREE_AGENT_WINDOW_CAP;
+}
+
+/** Shared rejection text whenever a free-agent deal is blocked by the window cap. */
+export function freeAgentCapText(): string {
+  return `You have already signed ${FREE_AGENT_WINDOW_CAP} free agents this transfer window. Pay a transfer fee for any further additions.`;
+}
+
 function completeSigning(state: SaveState, player: Player, from: Team | null, fee: number, salary: number): void {
   const mine = clubOf(state, state.clubId);
   if (from) from.squad = from.squad.filter((p) => p.id !== player.id);
-  else state.freeAgents = state.freeAgents.filter((p) => p.id !== player.id);
+  else {
+    state.freeAgents = state.freeAgents.filter((p) => p.id !== player.id);
+    state.freeAgentSignings = freeAgentSigningsUsed(state) + 1;
+  }
   player.freeAgent = false;
   player.listed = false;
   player.transferable = false;
+  player.newSigningMatches = NEW_SIGNING_MATCHES;
   player.morale = 70;
   player.fitness = Math.max(player.fitness, 85);
   mine.squad.push(player);
@@ -370,6 +406,8 @@ export function completeTerms(state: SaveState, playerId: string, feeInput: numb
   const found = findMarketPlayer(state, playerId);
   const player = found ? found.player : state.freeAgents.find((p) => p.id === playerId) ?? null;
   if (!player) return { status: 'REJECTED', text: 'That player is no longer available.' };
+  if (!found && freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
+  if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (!Number.isFinite(fee) || !Number.isFinite(salary) || fee < 0 || salary <= 0) {
     return { status: 'REJECTED', text: 'Invalid contract terms.' };
   }
@@ -408,6 +446,7 @@ export function negotiateWage(
   const found = findMarketPlayer(state, playerId);
   const player = found ? found.player : state.freeAgents.find((p) => p.id === playerId) ?? null;
   if (!player) return { status: 'WALKED', text: 'That player is no longer available.' };
+  if (player.suspendedUntilSeasonEnd) return { status: 'WALKED', text: suspendedText(player) };
   if (!Number.isFinite(fee) || fee < 0 || !Number.isFinite(demand) || demand <= 0) {
     return { status: 'WALKED', text: 'Invalid contract terms.' };
   }
@@ -471,6 +510,7 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
   const target = findMarketPlayer(state, playerId);
   if (!target) return { status: 'REJECTED', text: 'That player is no longer available.' };
   const { player, club } = target;
+  if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (isBlocked(state, club.id)) {
     return { status: 'REJECTED', text: `${club.name} have blacklisted you for the rest of the season.` };
   }
@@ -508,6 +548,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
   const target = findMarketPlayer(state, playerId);
   if (!target) return { status: 'REJECTED', text: 'That player is no longer available.' };
   const { player, club } = target;
+  if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (isBlocked(state, club.id)) {
     return { status: 'REJECTED', text: `${club.name} have blacklisted you for the rest of the season.` };
   }
@@ -576,6 +617,8 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
 export function signFreeAgent(state: SaveState, playerId: string): BidOutcome {
   const player = state.freeAgents.find((p) => p.id === playerId);
   if (!player) return { status: 'REJECTED', text: 'He has already found a club.' };
+  if (freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
+  if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   const mine = clubOf(state, state.clubId);
   if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28).' };
   const salary = transferSalary(player);
@@ -590,6 +633,8 @@ export function toggleTransferable(state: SaveState, playerId: string): void {
   const mine = clubOf(state, state.clubId);
   const p = mine.squad.find((x) => x.id === playerId);
   if (!p) return;
+  // A season ban freezes the player: he cannot be listed, sold or released.
+  if (p.suspendedUntilSeasonEnd) return;
   p.transferable = !p.transferable;
   p.listed = p.transferable;
   log(
@@ -598,6 +643,39 @@ export function toggleTransferable(state: SaveState, playerId: string): void {
       ? `${p.name} has been made available for transfer.`
       : `${p.name} has been taken off the transfer list.`,
   );
+}
+
+/** Minimum squad size the manager must keep after releasing a player (matchday XI + cover). */
+export const MIN_SQUAD_AFTER_RELEASE = 14;
+
+/**
+ * Releases a squad player into the free agents pool, freeing a roster slot for new signings.
+ * Refuses to strip the squad below MIN_SQUAD_AFTER_RELEASE and frozen season-banned players.
+ */
+export function releasePlayer(state: SaveState, playerId: string): string {
+  const mine = clubOf(state, state.clubId);
+  const player = mine.squad.find((p) => p.id === playerId);
+  if (!player) return 'That player is not in your squad.';
+  if (player.suspendedUntilSeasonEnd) {
+    const text = `${player.name} is suspended until the end of the season and cannot be released.`;
+    log(state, text);
+    return text;
+  }
+  if (mine.squad.length <= MIN_SQUAD_AFTER_RELEASE) {
+    return `${player.name} cannot be released — you must keep at least ${MIN_SQUAD_AFTER_RELEASE} players for matchday.`;
+  }
+  mine.squad = mine.squad.filter((p) => p.id !== playerId);
+  player.listed = false;
+  player.transferable = false;
+  player.freeAgent = true;
+  player.morale = clamp(player.morale - 10, 0, 100);
+  state.freeAgents.push(player);
+  state.startingXI = state.startingXI.map((id) => (id === playerId ? null : id));
+  state.offers = state.offers.filter((o) => o.playerId !== playerId);
+  delete state.counterOffers[playerId];
+  const text = `RELEASED: ${player.name} (${player.pos}, ${player.ovr}) has been released and joins the free agents pool.`;
+  log(state, text);
+  return text;
 }
 
 function pushOffer(state: SaveState, player: Player, buyer: Team, fee: number, note: string): void {
@@ -619,7 +697,11 @@ export function rollIncomingOffers(state: SaveState, rng: RNG): void {
   if (!rng.chance(0.55)) return;
   // Only players the manager has marked TRANSFERABLE attract bids.
   const candidates = mine.squad.filter(
-    (p) => p.transferable && p.injuredWeeks === 0 && !state.offers.some((o) => o.playerId === p.id),
+    (p) =>
+      p.transferable &&
+      p.injuredWeeks === 0 &&
+      !p.suspendedUntilSeasonEnd &&
+      !state.offers.some((o) => o.playerId === p.id),
   );
   if (candidates.length === 0) return;
   const ambitious = candidates.filter((p) => p.traits.ambition >= 60);
@@ -636,6 +718,7 @@ function completeSale(state: SaveState, offer: IncomingOffer, player: Player, fe
   const mine = clubOf(state, state.clubId);
   const buyer = clubOf(state, offer.fromClubId);
   state.offers = state.offers.filter((o) => o.playerId !== offer.playerId);
+  if (player.suspendedUntilSeasonEnd) return suspendedText(player);
   mine.squad = mine.squad.filter((p) => p.id !== player.id);
   player.listed = false;
   player.transferable = false;
@@ -671,6 +754,12 @@ export function acceptOffer(state: SaveState, offerId: string): string {
     state.offers = state.offers.filter((o) => o.playerId !== offer.playerId);
     return 'The player has already left the club.';
   }
+  if (player.suspendedUntilSeasonEnd) {
+    state.offers = state.offers.filter((o) => o.playerId !== player.id);
+    const text = suspendedText(player);
+    log(state, text);
+    return text;
+  }
   return completeSale(state, offer, player, offer.fee);
 }
 
@@ -687,6 +776,12 @@ export function counterIncomingOffer(state: SaveState, offerId: string, feeInput
   const buyer = clubOf(state, offer.fromClubId);
   const fee = Math.round(feeInput);
   if (!Number.isFinite(fee) || fee <= offer.fee) return `Your counter must be higher than ${money(offer.fee)}.`;
+  if (player.suspendedUntilSeasonEnd) {
+    state.offers = state.offers.filter((o) => o.playerId !== player.id);
+    const text = suspendedText(player);
+    log(state, text);
+    return text;
+  }
   const ceiling = useRng(state, (rng) => Math.round((player.value * rng.range(1.35, 2.15)) / 10) * 10);
   if (fee > ceiling) {
     const walk = useRng(state, (rng) => rng.chance(clamp((fee / ceiling - 1) * 1.4, 0.15, 0.9)));
@@ -749,7 +844,7 @@ export function triggerDeadlineDay(state: SaveState, rng: RNG): void {
   const mine = clubOf(state, state.clubId);
   log(state, 'DEADLINE DAY: the transfer window slams shut at midnight.');
   const fitStars = mine.squad
-    .filter((p) => p.transferable && p.injuredWeeks === 0)
+    .filter((p) => p.transferable && p.injuredWeeks === 0 && !p.suspendedUntilSeasonEnd)
     .sort((a, b) => b.ovr - a.ovr)
     .slice(0, 3);
   if (fitStars.length > 0) {
@@ -766,9 +861,10 @@ export function triggerDeadlineDay(state: SaveState, rng: RNG): void {
   const vet = makePlayer(rng, `fa_deadline_${state.matchday}`, pos, ovr);
   vet.age = rng.int(31, 35);
   vet.value = Math.round(calcValue(vet.ovr, vet.age) * 0.35);
-  vet.wage = Math.max(350, Math.round((calcWage(calcValue(vet.ovr, vet.age)) * 0.5) / 50) * 50);
   vet.attrs.pace = clamp(vet.attrs.pace - 6, 20, 99);
   vet.ovr = calcOvr(vet.pos, vet.attrs);
+  // Same OVR-tiered salary source as the Wanted list and the squad wage column.
+  vet.wage = transferSalary(vet);
   vet.freeAgent = true;
   vet.morale = 65;
   state.freeAgents.push(vet);
@@ -823,7 +919,7 @@ export function listRivalRumours(state: SaveState): RivalRumour[] {
       if (t.id === state.clubId || t.id === rival.id) continue;
       for (const p of t.squad) {
         if (used.has(p.id) || lineOf(p.pos) !== wantedLine) continue;
-        if (movedThisWindow(state, p.id)) continue;
+        if (movedThisWindow(state, p.id) || p.suspendedUntilSeasonEnd) continue;
         if (!(p.listed || p.ovr >= rivalAvg - 6)) continue;
         candidates.push({ player: p, club: t });
       }
@@ -866,7 +962,7 @@ export function rollAiTransfers(state: SaveState, rng: RNG): void {
     if (sellers.length === 0) continue;
     const seller = rng.pick(sellers);
     const candidates = seller.squad.filter(
-      (p) => p.injuredWeeks === 0 && !p.transferable && !movedThisWindow(state, p.id),
+      (p) => p.injuredWeeks === 0 && !p.transferable && !p.suspendedUntilSeasonEnd && !movedThisWindow(state, p.id),
     );
     if (candidates.length === 0) continue;
     const listed = candidates.filter((p) => p.listed);

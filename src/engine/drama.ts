@@ -1,6 +1,7 @@
 import { RNG, useRng } from './rng';
 import { formatDate } from './dates';
-import { safetyMargin, teamById } from './league';
+import { money, safetyMargin, teamById } from './league';
+import { resolveXI } from './matchSim';
 import type { Player, SaveState, Team } from './types';
 
 export interface DramaOutcome {
@@ -45,6 +46,9 @@ function clamp(v: number, lo: number, hi: number): number {
 function out(text: string, partial: Partial<Omit<DramaOutcome, 'text'>> = {}): DramaOutcome {
   return { text, teamMorale: 0, playerMorale: 0, secondMorale: 0, boardTrust: 0, mood: 0, ...partial };
 }
+
+/** Flat disciplinary fine in £k per fined player. */
+const FINE_COST = 10;
 
 function captainOf(club: Team): Player {
   return club.squad.slice().sort((a, b) => b.apps - a.apps || b.ovr - a.ovr)[0];
@@ -115,14 +119,18 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
       `${c.player.name} and ${c.second ? c.second.name : 'another senior pro'} had to be pulled apart in the dressing room after training. The squad is watching what you do next.`,
     choices: [
       {
-        label: 'Fine both a week\u2019s wages',
-        apply: () =>
-          out('Two fines, no favourites. Nobody argues with the man in charge.', {
+        label: `Fine both \u00a310k each (${money(FINE_COST * 2)})`,
+        apply: (c) => {
+          const total = FINE_COST * (c.second ? 2 : 1);
+          c.state.budget += total;
+          c.state.ledger.fines += total;
+          return out(`Two fines, no favourites. Nobody argues with the man in charge. ${money(total)} recovered into the club budget.`, {
             playerMorale: -6,
             secondMorale: -6,
             boardTrust: 2,
             teamMorale: -2,
-          }),
+          });
+        },
       },
       {
         label: 'Back the senior pro',
@@ -241,13 +249,17 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
             : out(`${c.player.name} listened, said nothing, and left.`, { playerMorale: -5, teamMorale: -1 }),
       },
       {
-        label: 'Fine him two weeks\u2019 wages',
-        apply: (c) =>
-          out(`${c.player.name} is furious, but the rest of the squad know the rules apply to everyone.`, {
+        label: `Fine him ${money(FINE_COST)}`,
+        apply: (c) => {
+          const total = FINE_COST;
+          c.state.budget += total;
+          c.state.ledger.fines += total;
+          return out(`${c.player.name} is furious, but the rest of the squad know the rules apply to everyone. ${money(total)} recovered into the club budget.`, {
             playerMorale: -18,
             boardTrust: 2,
             teamMorale: -2,
-          }),
+          });
+        },
       },
       {
         label: 'Praise his commitment in the press',
@@ -302,7 +314,7 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
         apply: (c, rng) => {
           if (c.state.boardTrust >= 55 || rng.chance(0.35)) {
             c.state.budget += 300;
-            c.state.ledger.other += 300;
+            c.state.ledger.extraBudget += 300;
             return out('The chairman blinks first: another £300k has been released.', { boardTrust: -4, mood: -3 });
           }
           return out('"You have had enough of my money." The chairman walks away.', { boardTrust: -6 });
@@ -315,6 +327,83 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
     ],
   },
 ];
+// ---------------------------------------------------------------- scandals
+
+export type ScandalId = 'doping' | 'betting';
+
+export interface ScandalEventDef {
+  id: ScandalId;
+  title: string;
+  text: (names: string[]) => string;
+}
+
+export const SCANDAL_EVENTS: ScandalEventDef[] = [
+  {
+    id: 'doping',
+    title: 'DOPING SUSPENSION',
+    text: (names) =>
+      `${nameList(names)} ${names.length > 1 ? 'have' : 'has'} been suspended for the rest of the season after a failed drugs test. The club will not appeal.`,
+  },
+  {
+    id: 'betting',
+    title: 'ILLEGAL BETTING RING',
+    text: (names) =>
+      `${nameList(names)} ${names.length > 1 ? 'have' : 'has'} been banned for the rest of the season after an FA probe into illegal betting on their own matches.`,
+  },
+];
+
+/** Per-matchday chance of a major scandal: ~22% of full 21-matchday rescue runs see one. */
+export const SCANDAL_CHANCE = 0.012;
+/** Never ban so many players that the manager is left without an XI. */
+const MIN_AVAILABLE_SQUAD = 11;
+
+function nameList(names: string[]): string {
+  if (names.length <= 1) return names.join('');
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** Picks 1-3 players to ban, guaranteeing at least two from the current XI when it has them. */
+function pickScandalPlayers(state: SaveState, rng: RNG, club: Team): Player[] {
+  const resolved = resolveXI(club, state.startingXI, state.formation);
+  const xiPool = resolved.xi.filter((p) => !p.suspendedUntilSeasonEnd);
+  const eligible = club.squad.filter((p) => p.injuredWeeks === 0 && p.suspendedMatches === 0 && !p.suspendedUntilSeasonEnd);
+  const maxBannable = clamp(eligible.length - MIN_AVAILABLE_SQUAD, 1, 3);
+  const wanted = xiPool.length >= 2 ? rng.int(2, 3) : rng.int(1, 3);
+  const total = Math.min(wanted, maxBannable);
+  const fromXi = rng.shuffle(xiPool).slice(0, Math.min(total, xiPool.length >= 2 ? 2 : xiPool.length));
+  const picked = fromXi.slice();
+  const rest = rng.shuffle(club.squad.filter((p) => !p.suspendedUntilSeasonEnd && !picked.some((x) => x.id === p.id)));
+  for (const p of rest) {
+    if (picked.length >= total) break;
+    picked.push(p);
+  }
+  return picked;
+}
+
+/** Rolls the once-per-season major scandal. Once one fires, no further scandal rolls this season. */
+export function rollScandal(state: SaveState, rng: RNG): ScandalEventDef | null {
+  if (state.scandalThisSeason) return null;
+  if (!rng.chance(SCANDAL_CHANCE)) return null;
+  const club = teamById(state.league, state.clubId);
+  const picked = pickScandalPlayers(state, rng, club);
+  if (picked.length === 0) return null;
+  const def = rng.pick(SCANDAL_EVENTS);
+  const banned = new Set(picked.map((p) => p.id));
+  for (const p of picked) {
+    p.suspendedUntilSeasonEnd = true;
+    p.suspendedMatches = 0;
+  }
+  // Clear banned players out of the team sheet so the assistant fills the gaps cleanly.
+  state.startingXI = state.startingXI.map((id) => (id && banned.has(id) ? null : id));
+  state.scandalThisSeason = true;
+  const names = picked.map((p) => `${p.name} (${p.pos})`);
+  const text = def.text(names);
+  state.scandalAlert = { id: def.id, title: def.title, text, playerIds: picked.map((p) => p.id) };
+  state.log.unshift({ date: formatDate(state.date), text: `SCANDAL — ${def.title}: ${text}` });
+  return def;
+}
+
 function pickEvent(state: SaveState, rng: RNG): { def: DramaEventDef; target: DramaTarget } | null {
   const order = rng.shuffle(DRAMA_EVENTS.slice());
   for (const def of order) {
@@ -326,6 +415,7 @@ function pickEvent(state: SaveState, rng: RNG): { def: DramaEventDef; target: Dr
 
 /** Called once per matchday. Roughly one event every 2-3 weeks. */
 export function rollDrama(state: SaveState, rng: RNG): void {
+  rollScandal(state, rng);
   if (state.pendingDrama) return;
   if (state.dramaCooldown > 0) {
     state.dramaCooldown--;

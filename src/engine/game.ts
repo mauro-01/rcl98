@@ -2,7 +2,7 @@ import { RNG, mixSeed } from './rng';
 import { formatDate, dateForMatchday, dateNum, DEADLINE_DATE, WINDOW_CLOSE_NUM, WINDOW_OPEN_NUM } from './dates';
 import { createTable, fixturesForMatchday, money, positionOf, recordFixture, remainingFixtures, rowOf, safetyMargin, sortTable, teamById } from './league';
 import { generateFixtures } from './league';
-import { generateFreeAgents, generateTeams, refreshArrow, POS_ORDER } from './generator';
+import { ensureAcademyCoverForBans, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
 import { autoStartingXI, createLiveMatch, resolveXI, simMinute, simToEnd } from './matchSim';
 import { rollDrama } from './drama';
 import { avgOvr, rollAiTransfers, rollIncomingOffers, triggerDeadlineDay } from './transfers';
@@ -13,17 +13,19 @@ import type {
   League,
   LiveMatch,
   MatchdaySession,
+  MoneyLedger,
   Player,
   ResultKind,
   SaveState,
   Team,
+  Tier,
   Verdict,
 } from './types';
 
 export const TOTAL_MATCHDAYS = 38;
 export const FIRST_MATCHDAY = 18;
 /** Bumped whenever the save schema changes; older saves are discarded. */
-export const SAVE_VERSION = 9;
+export const SAVE_VERSION = 10;
 
 /** Specialist doctor fee in £k, paid from the transfer budget. */
 export const DOCTOR_COST = 150;
@@ -70,6 +72,19 @@ export function recoverSquads(teams: Team[], rng: RNG): void {
   }
 }
 
+/**
+ * Starting rescue budget (£k): a triangular roll across £1.0M-£3.0M centred on £2.0M,
+ * nudged slightly by club tier and board mood so no run starts with a £5M war chest.
+ */
+export function rollRescueBudget(tier: Tier, boardTrust: number, moodValue: number, rng: RNG): number {
+  const base = 1000 + rng.int(0, 1000) + rng.int(0, 1000);
+  const tierAdj = tier === 'CONTENDER' ? 150 : tier === 'MID' ? 50 : -100;
+  const moodAdj = clamp(Math.round((60 - moodValue) / 4), -50, 50);
+  const boardAdj = clamp(Math.round((boardTrust - 50) * 4), -50, 50);
+  const rolled = clamp(base + tierAdj + moodAdj + boardAdj, 1000, 3000);
+  return Math.round(rolled / 10) * 10;
+}
+
 /** Creates a fresh run: 20 clubs, MD1-17 pre-simulated, player takes over a bottom-3 club on MD18. */
 export function createGame(seed: number): SaveState {
   const rng = new RNG(seed);
@@ -112,6 +127,10 @@ export function createGame(seed: number): SaveState {
   }
 
   const startPosition = positionOf(league.table, club.id);
+  const boardTrust = 52;
+  const moodValue = 30;
+  const initialBudget = rollRescueBudget(club.tier, boardTrust, moodValue, rng);
+  club.budget = initialBudget;
   const state: SaveState = {
     version: SAVE_VERSION,
     seed,
@@ -123,10 +142,11 @@ export function createGame(seed: number): SaveState {
     league,
     freeAgents: generateFreeAgents(rng),
     budget: club.budget,
-    startBudget: club.budget,
-    ledger: { transferIn: 0, transferOut: 0, wages: 0, doctor: 0, other: 0 },
-    boardTrust: 52,
-    moodValue: 30,
+    startBudget: initialBudget,
+    initialBudget,
+    ledger: { transferIn: 0, fines: 0, transferOut: 0, wages: 0, doctor: 0, extraBudget: 0 },
+    boardTrust,
+    moodValue,
     formation: '4-4-2',
     startingXI: autoStartingXI(club, '4-4-2'),
     mentality: 'BALANCED',
@@ -134,6 +154,8 @@ export function createGame(seed: number): SaveState {
     offers: [],
     pendingDrama: null,
     dramaCooldown: 2,
+    scandalThisSeason: false,
+    scandalAlert: null,
     deadlineDone: false,
     verdict: null,
     log: [],
@@ -147,6 +169,7 @@ export function createGame(seed: number): SaveState {
     history: [],
     blockedClubs: [],
     transferLog: [],
+    freeAgentSignings: 0,
   };
   state.log.unshift({
     date: formatDate(state.date),
@@ -169,6 +192,21 @@ export function beginMatchday(state: SaveState, autoManage: boolean): MatchdaySe
   club.formation = state.formation;
   club.mentality = state.mentality;
   const playerPick = resolveXI(club, state.startingXI, state.formation);
+  // Season-banned picks: log the cover (bench swap or youth call-up differently) and seat it in the saved XI.
+  for (let i = 0; i < state.startingXI.length; i++) {
+    const id = state.startingXI[i];
+    if (!id) continue;
+    const want = club.squad.find((p) => p.id === id);
+    if (!want || !want.suspendedUntilSeasonEnd) continue;
+    const pick = playerPick.assigned[i];
+    if (!pick || pick.id === id) continue;
+    const role = playerPick.roles[pick.id] ?? pick.pos;
+    const text = pick.fromAcademy || pick.id.startsWith(YOUTH_ID_PREFIX)
+      ? `YOUTH ACADEMY CALL-UP: ${club.name} promote 17-year-old ${pick.name} (${role}, OVR ${pick.ovr}) into the ${role} slot after ${want.name}'s season ban.`
+      : `SQUAD COVER: ${pick.name} drafted in from the bench for the ${role} slot after ${want.name}'s season ban.`;
+    state.log.unshift({ date: formatDate(state.date), text });
+    state.startingXI[i] = pick.id;
+  }
   const fixtures = fixturesForMatchday(state.league, state.matchday);
   const live: LiveMatch[] = [];
   let playerIndex = -1;
@@ -383,6 +421,9 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
   const moraleDelta = res === 'W' ? 5 : res === 'D' ? 1 : -5;
   for (const p of club.squad) p.morale = clamp(p.morale + moraleDelta, 0, 100);
 
+  // NEW signing badge: one matchday closer to expiring.
+  for (const p of club.squad) p.newSigningMatches = Math.max(0, (p.newSigningMatches ?? 0) - 1);
+
   // Weekly training (2 clicks set on the Training tab) + recovery.
   for (const line of applyWeeklyTraining(state, rng)) {
     state.log.unshift({ date: formatDate(state.date), text: line });
@@ -391,6 +432,15 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
 
   rollDrama(state, rng);
 
+  // Season-long bans always bring a youth academy player into the squad in that exact position.
+  for (const call of ensureAcademyCoverForBans(club)) {
+    const kid = call.player;
+    state.log.unshift({
+      date: formatDate(state.date),
+      text: `YOUTH ACADEMY CALL-UP: ${kid.name} (${kid.age}yo, ${kid.pos}, OVR ${kid.ovr}) joins the squad in place of season-banned ${call.bannedName}.`,
+    });
+  }
+
   // Calendar: advance, open/close the January window, roll AI bids.
   state.matchday += 1;
   if (state.matchday > TOTAL_MATCHDAYS) {
@@ -398,12 +448,15 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
     finalizeSeason(state);
   } else {
     const next = dateForMatchday(state.matchday);
-    if (!state.deadlineDone && isWindowOpen(state) && dateNum(next) > WINDOW_CLOSE_NUM) {
+    const wasOpen = isWindowOpen(state);
+    if (!state.deadlineDone && wasOpen && dateNum(next) > WINDOW_CLOSE_NUM) {
       state.date = { ...DEADLINE_DATE };
       triggerDeadlineDay(state, rng);
       state.deadlineDone = true;
     } else {
       state.date = next;
+      // A new transfer window opening resets the free-agent signing cap.
+      if (!wasOpen && isWindowOpen(state)) state.freeAgentSignings = 0;
       if (isWindowOpen(state)) {
         rollIncomingOffers(state, rng);
         rollAiTransfers(state, rng);
@@ -517,6 +570,62 @@ function positionsValid(state: SaveState): boolean {
   return true;
 }
 
+/**
+ * Older v10 saves predate the `fromAcademy` flag: normalise it from the legacy `youthAcademy`
+ * alias or the `youth_` id prefix rather than dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseAcademyFlags(state: SaveState): void {
+  const squads = state.league.teams.map((t) => t.squad).concat([state.freeAgents]);
+  for (const squad of squads) {
+    for (const p of squad) {
+      const legacy = (p as Player & { youthAcademy?: boolean }).youthAcademy === true;
+      p.fromAcademy = p.fromAcademy === true || legacy || p.id.startsWith(YOUTH_ID_PREFIX);
+    }
+  }
+}
+
+/**
+ * Older v10 saves predate the `newSigningMatches` counter: default it to 0 (no badge) rather than
+ * dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseNewSigningFlags(state: SaveState): void {
+  const squads = state.league.teams.map((t) => t.squad).concat([state.freeAgents]);
+  for (const squad of squads) {
+    for (const p of squad) {
+      const v = p.newSigningMatches;
+      p.newSigningMatches = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+    }
+  }
+}
+
+/**
+ * Older v10 saves predate the `fines` ledger counter: default it to 0 rather than dropping the
+ * save or bumping SAVE_VERSION.
+ */
+function normaliseLedger(state: SaveState): void {
+  const ledger = state.ledger as MoneyLedger & { other?: unknown };
+  const v = ledger.fines as number | undefined;
+  ledger.fines = typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  const extra = ledger.extraBudget as number | undefined;
+  if (typeof extra === 'number' && Number.isFinite(extra)) {
+    ledger.extraBudget = extra;
+  } else {
+    // v10 saves stored board grants in `other`; migrate so the Overview Extra budget row stays true.
+    const legacy = ledger.other;
+    ledger.extraBudget = typeof legacy === 'number' && Number.isFinite(legacy) ? legacy : 0;
+  }
+  delete ledger.other;
+}
+
+/**
+ * Older v10 saves predate the `freeAgentSignings` window counter: default it to 0 rather than
+ * dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseFreeAgentSignings(state: SaveState): void {
+  const v = state.freeAgentSignings;
+  state.freeAgentSignings = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+}
+
 export function loadGame(): SaveState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -527,8 +636,15 @@ export function loadGame(): SaveState | null {
     if (!Array.isArray(parsed.startingXI) || parsed.startingXI.length !== 11) return null;
     if (!Array.isArray(parsed.blockedClubs)) return null;
     if (!Array.isArray(parsed.transferLog)) return null;
-    if (!parsed.ledger || typeof parsed.startBudget !== 'number') return null;
+    if (!parsed.ledger || typeof parsed.startBudget !== 'number' || typeof parsed.initialBudget !== 'number') return null;
+    if (typeof parsed.scandalThisSeason !== 'boolean') return null;
+    // Older v10 saves predate the Overview scandal alert; normalise rather than drop the save.
+    parsed.scandalAlert = parsed.scandalAlert ?? null;
     if (!positionsValid(parsed)) return null;
+    normaliseAcademyFlags(parsed);
+    normaliseNewSigningFlags(parsed);
+    normaliseLedger(parsed);
+    normaliseFreeAgentSignings(parsed);
     return parsed;
   } catch (err) {
     console.error('RCL98 save could not be read', err);

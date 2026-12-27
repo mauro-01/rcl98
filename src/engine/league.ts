@@ -118,6 +118,21 @@ export function fixturesForMatchday(league: League, matchday: number): Fixture[]
   return league.fixtures.filter((f) => f.matchday === matchday);
 }
 
+/** Matchdays whose fixtures have all been recorded, ascending (e.g. [1..17] before your first match). */
+export function completedMatchdays(league: League): number[] {
+  const byMd = new Map<number, { total: number; played: number }>();
+  for (const f of league.fixtures) {
+    const entry = byMd.get(f.matchday) ?? { total: 0, played: 0 };
+    entry.total++;
+    if (f.played) entry.played++;
+    byMd.set(f.matchday, entry);
+  }
+  return Array.from(byMd.entries())
+    .filter(([, e]) => e.total > 0 && e.played === e.total)
+    .map(([md]) => md)
+    .sort((a, b) => a - b);
+}
+
 /** Fixtures still to come for a club from `fromMatchday` onward. */
 export function remainingFixtures(league: League, clubId: string, fromMatchday: number): Fixture[] {
   return league.fixtures.filter(

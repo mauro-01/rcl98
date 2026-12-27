@@ -184,6 +184,7 @@ export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number): Player 
     wage: calcWage(value),
     injuredWeeks: 0,
     suspendedMatches: 0,
+    suspendedUntilSeasonEnd: false,
     yellows: 0,
     traits,
     apps: 0,
@@ -195,6 +196,7 @@ export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number): Player 
     listed: false,
     transferable: false,
     freeAgent: false,
+    fromAcademy: false,
   };
 }
 
@@ -311,6 +313,76 @@ export function generateTeams(rng: RNG): Team[] {
     });
   }
   return teams;
+}
+
+/** Prefix for academy call-ups so the engine and UI can tell a youth promotion from a bench swap. */
+export const YOUTH_ID_PREFIX = 'youth_';
+
+function hashText(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Summons a 17-year-old academy player for a role when a season ban leaves the squad with no cover
+ * there. OVR is one point below the weakest player in the squad (61 -> 60), clamped safely above 0.
+ * Added straight into `team.squad`; deterministic when no RNG is supplied.
+ */
+export function promoteYouthPlayer(team: Team, pos: Pos, rng?: RNG): Player {
+  const minOvr = team.squad.length === 0 ? 61 : team.squad.reduce((min, p) => Math.min(min, p.ovr), 99);
+  const targetOvr = Math.max(1, minOvr - 1);
+  const teamRng = rng ?? new RNG(hashText(`${team.id}:${pos}:${team.squad.length}`));
+  let n = team.squad.length;
+  let id = `${YOUTH_ID_PREFIX}${team.id}_${n}`;
+  while (team.squad.some((p) => p.id === id)) id = `${YOUTH_ID_PREFIX}${team.id}_${++n}`;
+  const kid = makePlayer(teamRng, id, pos, targetOvr);
+  kid.age = 17;
+  kid.ovr = targetOvr;
+  kid.attrs = attrsFromOvr(pos, targetOvr, teamRng);
+  kid.value = calcValue(targetOvr, kid.age);
+  kid.wage = calcWage(kid.value);
+  kid.listed = false;
+  kid.transferable = false;
+  kid.freeAgent = false;
+  kid.fromAcademy = true;
+  team.squad.push(kid);
+  return kid;
+}
+
+/** One academy call-up made because a player was banned for the rest of the season. */
+export interface AcademyCallUp {
+  player: Player;
+  pos: Pos;
+  bannedName: string;
+}
+
+/**
+ * Season-long bans ALWAYS bring a youth academy player into the squad in the banned player's
+ * exact position, whether or not the squad already has cover. Idempotent: a position that already
+ * fields an eligible academy call-up for every banned player there is left alone, so repeated
+ * calls (every render, every matchday) never stack extra kids.
+ */
+export function ensureAcademyCoverForBans(team: Team): AcademyCallUp[] {
+  const calls: AcademyCallUp[] = [];
+  const banned = team.squad.filter((p) => p.suspendedUntilSeasonEnd);
+  if (banned.length === 0) return calls;
+  const byPos = new Map<Pos, Player[]>();
+  for (const p of banned) {
+    const list = byPos.get(p.pos);
+    if (list) list.push(p);
+    else byPos.set(p.pos, [p]);
+  }
+  for (const [pos, list] of byPos) {
+    const have = team.squad.filter((p) => p.fromAcademy && p.pos === pos && !p.suspendedUntilSeasonEnd).length;
+    for (let i = have; i < list.length; i++) {
+      calls.push({ player: promoteYouthPlayer(team, pos), pos, bannedName: list[i].name });
+    }
+  }
+  return calls;
 }
 
 export function generateFreeAgents(rng: RNG): Player[] {

@@ -281,6 +281,7 @@ input[type='number'] {
 .row-me td {
   background: #000080;
   color: #ffffff;
+  font-weight: bold;
 }
 
 .row-releg td {
@@ -295,12 +296,6 @@ input[type='number'] {
 
 .row-target td {
   background: #ffffcc;
-}
-
-.star {
-  color: #c06000;
-  font-weight: bold;
-  margin-right: 3px;
 }
 
 .badge-listed {
@@ -891,12 +886,6 @@ input[type='number'] {
   padding: 0 3px;
 }
 
-.legend-star {
-  color: #c06000;
-  font-weight: bold;
-  padding: 0 3px;
-}
-
 .squad-list-panel {
   display: flex;
   flex-direction: column;
@@ -934,6 +923,118 @@ input[type='number'] {
   .squad-layout {
     grid-template-columns: 1fr;
   }
+}
+
+/* ------------------------------------------------------------ starting XI strength */
+
+.xi-panel {
+  margin: 6px 0 0 0;
+  padding: 4px 5px;
+  background: #c0c0c0;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
+}
+
+.xi-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+
+.xi-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+
+.xi-risk-label {
+  font-size: 9px;
+  color: #404040;
+}
+
+.xi-pill {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  padding: 1px 4px;
+  letter-spacing: 0.5px;
+}
+
+.xi-risk-low {
+  background: #008000;
+}
+
+.xi-risk-moderate {
+  background: #c08000;
+}
+
+.xi-risk-high {
+  background: #c00000;
+}
+
+.xi-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 22px;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 2px;
+  margin-bottom: 2px;
+}
+
+.xi-row.xi-gk {
+  padding: 0 2px;
+}
+
+.xi-key {
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+}
+
+.xi-gk-badge {
+  background: #000080;
+  color: #ffffff;
+  text-align: center;
+  font-size: 8px;
+  padding: 0 1px;
+}
+
+.xi-track {
+  height: 11px;
+  padding: 1px;
+  background: #808080;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #303030;
+}
+
+.xi-fill {
+  display: block;
+  height: 100%;
+}
+
+.xi-val {
+  font-size: 10px;
+  font-weight: bold;
+  text-align: right;
+}
+
+.xi-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.xi-mini {
+  min-width: 0;
+}
+
+.xi-mini-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  font-weight: bold;
+  margin-bottom: 1px;
 }
 
 .pitch-bg {
@@ -1044,6 +1145,20 @@ input[type='number'] {
   padding: 4px 6px;
   font-size: 11px;
   line-height: 1.4;
+}
+
+.warn-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.warn-close {
+  font-size: 9px;
+  font-weight: bold;
+  padding: 0 4px;
+  letter-spacing: 0.5px;
 }
 
 /* ------------------------------------------------------------ offer letter */
@@ -1419,6 +1534,15 @@ input[type='range']::-moz-range-thumb {
   font-weight: bold;
 }
 
+.ledger-section td {
+  background: #c0c0c0;
+  font-weight: bold;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  padding: 2px 5px;
+  box-shadow: inset -1px -1px #808080, inset 1px 1px #ffffff;
+}
+
 .badge-refuses {
   font-size: 9px;
   font-weight: bold;
@@ -1538,5 +1662,254 @@ input[type='range']::-moz-range-thumb {
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
 }
 
+/* ------------------------------------------------------------ round 14: scandal alert, suspensions, release */
 
+/* Same weight as LISTED / REFUSES, in hard black with a crisp white edge: season bans read as a hard stop. */
+.badge-suspended {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #111111;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+  box-shadow: inset 0 0 0 1px #ffffff;
+}
+
+/* Prominent Win98 alert banner for a doping / betting ruling on the Overview tab. */
+.scandal-alert {
+  margin-bottom: 6px;
+  padding: 3px;
+  background: #ffd7d7;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
+}
+
+.scandal-alert-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  background: #c00000;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  padding: 3px 6px;
+}
+
+.scandal-alert-inner {
+  padding: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.scandal-alert-note {
+  margin-top: 4px;
+  color: #800000;
+  font-weight: bold;
+}
+
+.scandal-alert-actions {
+  margin: 6px 0 4px 0;
+}
+
+.scandal-alert-btn {
+  font-weight: bold;
+}
+
+/* LIST toggle + RELEASE sit side by side in the squad row. */
+.squad-actions {
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ round 15: status badges */
+
+/* Short red-card / accumulation bans and injuries: same badge family as LISTED / SUSPENDED. */
+.badge-sent-off {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #c00000;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+}
+
+.badge-injured {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #c08000;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+}
+
+/* ------------------------------------------------------------ round 16: budget mask, league zones, results feed, training reminder */
+
+/* Welcome letter: redacted Win98 box over the starting transfer budget. */
+.budget-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.budget-mask {
+  display: inline-block;
+  padding: 0 5px;
+  background: #ffffff;
+  color: #000000;
+  letter-spacing: 1px;
+  filter: blur(2.5px);
+  user-select: none;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+.budget-toggle {
+  font-size: 9px;
+  font-weight: bold;
+  padding: 0 6px;
+  letter-spacing: 0.5px;
+}
+
+/* League table zones: blue 1st-4th (Champions League), orange 5th (Europa League). */
+.row-cl td {
+  background: #c6dcff;
+}
+
+.row-cl td:first-child {
+  box-shadow: inset 3px 0 0 #000080;
+}
+
+.row-uel td {
+  background: #ffe0a8;
+}
+
+.row-uel td:first-child {
+  box-shadow: inset 3px 0 0 #c08000;
+}
+
+.row-releg td:first-child {
+  box-shadow: inset 3px 0 0 #c00000;
+}
+
+/* Own club keeps navy/white contrast even inside a European spot or the drop zone. */
+.row-cl.row-me td,
+.row-uel.row-me td {
+  background: #000080;
+  color: #ffffff;
+}
+
+.row-releg.row-me td {
+  background: #ffd7d7;
+  color: #000000;
+}
+
+/* Last-3-matchdays results feed: navy panel header + one fixed-column Win98 grid (HOME | SCORE | AWAY). */
+.panel.results-panel h2 {
+  background: #000080;
+  color: #ffffff;
+  padding: 2px 5px;
+  letter-spacing: 1px;
+}
+
+.results-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.results-table th {
+  background: #dfdfdf;
+  color: #000000;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+}
+
+.results-table td {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.results-table .results-score {
+  text-align: center;
+  font-family: 'Courier New', monospace;
+}
+
+.results-table .results-md-row td {
+  background: #dfdfdf;
+  color: #000000;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  text-align: left;
+}
+
+/* User's fixture row: bright tint + navy edge so it never collides with the navy header. */
+.results-table tr.row-me td {
+  background: #fff3b0;
+  color: #000000;
+  font-weight: bold;
+}
+
+.results-table tr.row-me td:first-child {
+  box-shadow: inset 3px 0 0 #000080;
+}
+
+/* Assistant Manager training reminder dismissed badge. */
+.assist-badge.assist-ignored {
+  background: #606060;
+}
+
+/* ------------------------------------------------------------ round 19: youth academy call-ups */
+
+/* Same weight/geometry as LISTED / SUSPENDED, in petroleum green: academy call-ups after a season ban. */
+.badge-academy {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #005f56;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+  box-shadow: inset 0 0 0 1px #ffffff;
+}
+
+/* ------------------------------------------------------------ round 20: NEW signing badge */
+
+/* Same weight/geometry as ACADEMY / SUSPENDED, in Win98 royal blue: recent signings on the bench. */
+.badge-new {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #0047ab;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+  box-shadow: inset 0 0 0 1px #ffffff;
+}
+
+/* ------------------------------------------------------------ round 23: transfer status legend + free-agent cap */
+
+/* Stacked Win98 legend below LATEST TRANSFERS: badge term in a fixed column, explanation beside it. */
+.status-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.status-legend-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.legend-term {
+  flex: 0 0 108px;
+  padding-top: 1px;
+}
+
+/* ------------------------------------------------------------ round 24: dismissible free-agent alert */
+
+/* Pre-signing alert above the wanted list: sits flush in the panel, not as a margin-top note. */
+.transfer-alert {
+  margin: 0 0 8px;
+}
 

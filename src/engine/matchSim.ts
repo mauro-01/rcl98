@@ -1,6 +1,6 @@
 import { RNG } from './rng';
-import { arrowFor, lineOf } from './generator';
-import type { CityMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, Team } from './types';
+import { arrowFor, ensureAcademyCoverForBans, lineOf } from './generator';
+import type { CityMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, Team } from './types';
 
 export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-5-1', '5-3-2'];
 export const MENTALITIES: Mentality[] = ['DEFEND', 'BALANCED', 'ATTACK'];
@@ -159,7 +159,10 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Effective OVR for a match: base + form arrow - out-of-position - fatigue - city-mood nerves. */
+/**
+ * Effective OVR for a match: base + form arrow - out-of-position - fatigue - city-mood nerves.
+ * Engine-only: `player.ovr` stays the immutable base skill; this is never rendered in the UI.
+ */
 export function effOvr(p: Player, pressure: number, slotPos?: Pos): number {
   let v = p.ovr + ARROW_MOD[p.formArrow];
   if (slotPos) v += fitPenalty(p.pos, slotPos);
@@ -168,7 +171,12 @@ export function effOvr(p: Player, pressure: number, slotPos?: Pos): number {
   return v;
 }
 
-/** What a player delivers in a given slot: OVR + form arrow - out-of-position penalty. */
+/**
+ * Context rating for a slot: true base `player.ovr` + form arrow - out-of-position penalty.
+ * This is the single adjusted rating the UI shares: pitch chips, the bracketed value in the OVR
+ * column and the XI summary. `player.ovr` itself is never touched by form,
+ * fitness or mood — OVR is base skill, `(slotOvr)` is the position/form-adjusted context rating.
+ */
 export function slotOvr(p: Player, slotPos: Pos): number {
   return Math.round(p.ovr + ARROW_MOD[p.formArrow] + fitPenalty(p.pos, slotPos));
 }
@@ -177,13 +185,16 @@ function fitScore(p: Player): number {
   return p.ovr + (p.fitness >= 70 ? 1.5 : 0) + (p.morale >= 65 ? 0.5 : 0);
 }
 
-/** Selection score for one slot: slot OVR plus a small fitness/morale nudge. */
+/**
+ * Selection score for one slot: slot OVR plus a small fitness/morale nudge.
+ * Auto-pick only — never displayed, so it cannot disagree with a shown rating.
+ */
 function slotScore(p: Player, slotPos: Pos): number {
   return slotOvr(p, slotPos) + (p.fitness >= 70 ? 1.5 : 0) + (p.morale >= 65 ? 0.5 : 0);
 }
 
 function available(p: Player): boolean {
-  return p.injuredWeeks === 0 && p.suspendedMatches === 0;
+  return p.injuredWeeks === 0 && p.suspendedMatches === 0 && !p.suspendedUntilSeasonEnd;
 }
 
 export interface ResolvedXI {
@@ -196,6 +207,8 @@ export interface ResolvedXI {
   bench: Player[];
   /** Plain-English notes about injured/suspended/missing picks and slots the assistant filled. */
   warnings: string[];
+  /** Academy call-ups made for season-banned players (`slotIndex` is -1 for squad-level calls). */
+  promotions: { player: Player; slot: Pos; slotIndex: number; bannedName: string }[];
 }
 
 /** Honours the manager's picks and auto-fills only the slots that are empty or unavailable. */
@@ -207,6 +220,30 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
   const roles: Record<string, Pos> = {};
   const used = new Set<string>();
   const warnings: string[] = [];
+  const promotions: ResolvedXI['promotions'] = [];
+  // Season-long bans ALWAYS bring a youth academy player into the squad in the banned player's
+  // exact position, whether or not the squad already has cover there.
+  ensureAcademyCoverForBans(team);
+  // Stable LINE-UP NOTES signature: one note per academy call-up currently in the squad.
+  const bannedByPos = new Map<Pos, Player[]>();
+  for (const p of team.squad) {
+    if (!p.suspendedUntilSeasonEnd) continue;
+    const list = bannedByPos.get(p.pos);
+    if (list) list.push(p);
+    else bannedByPos.set(p.pos, [p]);
+  }
+  const matchedBans = new Set<string>();
+  for (const kid of team.squad.filter((p) => p.fromAcademy && !p.suspendedUntilSeasonEnd)) {
+    const banned = (bannedByPos.get(kid.pos) ?? []).find((b) => !matchedBans.has(b.id)) ?? null;
+    if (banned) matchedBans.add(banned.id);
+    const bannedName = banned ? banned.name : '';
+    promotions.push({ player: kid, slot: kid.pos, slotIndex: -1, bannedName });
+    warnings.push(
+      `${kid.name} was promoted from the youth academy (${kid.age}yo, ${kid.pos})${
+        bannedName ? ` after ${bannedName}'s season ban` : ''
+      }.`,
+    );
+  }
   // Pass 1: honour every legal pick so auto-fills never steal a chosen player.
   for (let i = 0; i < slots.length; i++) {
     const p = wants[i];
@@ -220,6 +257,28 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     if (assigned[i]) continue;
     const slot = slots[i];
     const want = wants[i];
+    if (want && want.suspendedUntilSeasonEnd) {
+      // Season ban: the academy call-up is already in the squad (see ensureAcademyCoverForBans),
+      // so fill the slot with like-for-like cover — natural role first, then adjacent.
+      const pool = team.squad.filter((p) => !used.has(p.id) && available(p));
+      const byScore = (list: Player[]): Player[] => list.sort((a, b) => slotScore(b, slot.pos) - slotScore(a, slot.pos));
+      const natural = byScore(pool.filter((p) => p.pos === slot.pos));
+      const adjacent = byScore(pool.filter((p) => posFit(p.pos, slot.pos) === 'ADJACENT'));
+      const pick: Player | null = natural[0] ?? adjacent[0] ?? null;
+      if (!pick) {
+        warnings.push(`${slot.pos}: ${want.name} is BANNED FOR THE SEASON — NOBODY available.`);
+        continue;
+      }
+      assigned[i] = pick;
+      roles[pick.id] = slot.pos;
+      used.add(pick.id);
+      warnings.push(
+        pick.fromAcademy
+          ? `${slot.pos}: ${want.name} is BANNED FOR THE SEASON — youth academy call-up ${pick.name} (${pick.age}yo) is in the squad.`
+          : `${slot.pos}: ${want.name} is BANNED FOR THE SEASON — ${pick.name} drafted in from the bench.`,
+      );
+      continue;
+    }
     const pick =
       team.squad
         .filter((p) => !used.has(p.id) && available(p))
@@ -236,12 +295,95 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     else if (want && want.suspendedMatches > 0) warnings.push(`${slot.pos}: ${want.name} is SUSPENDED — ${who}.`);
     else warnings.push(`${slot.pos} slot empty — ${who}.`);
   }
+  // Pass 3: emergency fallback — never soft-lock a matchday with an unfilled XI.
+  for (let i = 0; i < slots.length; i++) {
+    if (assigned[i]) continue;
+    const slot = slots[i];
+    const pick =
+      team.squad
+        .filter((p) => !used.has(p.id))
+        .sort((a, b) => slotScore(b, slot.pos) - slotScore(a, slot.pos))[0] ?? null;
+    if (!pick) break;
+    assigned[i] = pick;
+    roles[pick.id] = slot.pos;
+    used.add(pick.id);
+    warnings.push(`${slot.pos}: EMERGENCY — ${pick.name} is ineligible but must play.`);
+  }
   const xi = assigned.filter((p): p is Player => p !== null);
   const bench = team.squad
     .filter((p) => !used.has(p.id) && available(p))
     .sort((a, b) => fitScore(b) - fitScore(a))
     .slice(0, 5);
-  return { xi, assigned, roles, bench, warnings };
+  return { xi, assigned, roles, bench, warnings, promotions };
+}
+
+export type InjuryRisk = 'LOW' | 'MODERATE' | 'HIGH';
+
+export interface XISummary {
+  gk: number;
+  def: number;
+  mid: number;
+  att: number;
+  /** Average slot-adjusted OVR across the 11 starters. */
+  overall: number;
+  /** Average fitness percentage across the 11 starters. */
+  fitness: number;
+  injuryRisk: InjuryRisk;
+  /** Lowest-rated outfield line, or null when the XI has no outfielders. */
+  weakestLine: 'DEF' | 'MID' | 'ATT' | null;
+}
+
+/**
+ * Live Starting XI strength: line ratings use slot-adjusted OVR (form arrow + out-of-position
+ * penalty), so the summary matches the pitch chips. Empty lines read 0, never NaN.
+ */
+export function xiSummary(team: Team, startingXI: (string | null)[], formation: Formation): XISummary {
+  const slots = FORMATION_LAYOUT[formation];
+  const resolved = resolveXI(team, startingXI, formation);
+  const lines: Record<PosLine, number[]> = { GK: [], DEF: [], MID: [], ATT: [] };
+  const starters: number[] = [];
+  for (let i = 0; i < slots.length; i++) {
+    const p = resolved.assigned[i];
+    if (!p) continue;
+    const ovr = slotOvr(p, slots[i].pos);
+    lines[lineOf(slots[i].pos)].push(ovr);
+    starters.push(ovr);
+  }
+  const avg = (vals: number[]): number =>
+    vals.length === 0 ? 0 : Math.round(vals.reduce((sum, v) => sum + v, 0) / vals.length);
+  const def = avg(lines.DEF);
+  const mid = avg(lines.MID);
+  const att = avg(lines.ATT);
+  const outfield: { key: 'DEF' | 'MID' | 'ATT'; val: number }[] = [
+    { key: 'DEF', val: def },
+    { key: 'MID', val: mid },
+    { key: 'ATT', val: att },
+  ];
+  const weakest = outfield.slice().sort((a, b) => a.val - b.val)[0];
+  const weakestLine = outfield.every((l) => l.val === 0) ? null : weakest.key;
+
+  const xi = resolved.xi;
+  const fitness = xi.length === 0 ? 0 : Math.round(xi.reduce((sum, p) => sum + p.fitness, 0) / xi.length);
+  // Same fatigue cut-offs the assistant manager and effOvr use (<62 tired, <65 OVR penalty).
+  const tired = xi.filter((p) => p.fitness < 62).length;
+  const unavailable = xi.filter((p) => p.injuredWeeks > 0).length;
+  const injuryRisk: InjuryRisk =
+    unavailable > 0 || xi.length === 0 || fitness < 70 || tired >= 3
+      ? 'HIGH'
+      : fitness < 85 || tired > 0
+        ? 'MODERATE'
+        : 'LOW';
+
+  return {
+    gk: avg(lines.GK),
+    def,
+    mid,
+    att,
+    overall: avg(starters),
+    fitness,
+    injuryRisk,
+    weakestLine,
+  };
 }
 
 /** Picks the best available XI for the club's formation, plus a 5-man bench. */

@@ -42,6 +42,9 @@
   - **Relegation-battle rules:** ambitious players at title-contender clubs refuse to join a struggling/bottom-five manager once the window is open (hidden before it opens). Clubs in the bottom five may blacklist the manager on contact for poaching a relegation rival (rolled per bid/offer, never pre-greyed in the list).
   - AI clubs occasionally submit bids for your players; rejecting bids may upset high-`ambition` players (probabilistic, never guaranteed).
   - **Deadline Day (Jan 31):** Trigger 1–2 urgent surprise offers (incoming bid for a starter or a cut-wage veteran offering himself).
+  - **Season bans are frozen:** players with `suspendedUntilSeasonEnd` cannot be listed, bid for, signed, sold, released or moved by AI clubs; they show a red `SUSPENDED` badge (greyed `row-locked` row, no purchasable action) in the Wanted list.
+  - **Wages:** the Wanted list, Deadline Day table and the Squad & Tactics wage column all use the same OVR-tiered `transferSalary(player)`, so a player's wage matches on every screen.
+  - **RELEASE:** squad rows carry a `RELEASE` button that moves the player to the free agents pool (clears his XI slot, pending bids and counters) and frees a roster slot; blocked below 14 players and for season-banned players.
 - `src/engine/training.ts` — Weekly 2-click training:
   - 1 Team Focus (`Stamina`, `Set Pieces`, `Pressing`, `Finishing`).
   - 1 Individual Focus (pick 1 player + 1 attribute, e.g., GK `penalties` or young DEF `defending`).
@@ -49,6 +52,7 @@
 - `src/engine/drama.ts` — Probabilistic dressing-room & city events (~1 every 2–3 weeks):
   - Examples: player demanding minutes, locker-room clash, bad training injury, press panic, rejected-transfer sulking, captain rallying the squad.
   - Each event has 2–3 concise choices resolved via player traits (`ambition`, `loyalty`, `nerves`) and affecting `morale`, `boardTrust`, and `cityMood`.
+  - **Major scandals** (doping / illegal betting, at most one per season) ban 1–3 players until the end of the season and store a `scandalAlert` on the save; the Overview tab shows a prominent red Win98 FA-ruling banner naming the players, the reason and the ban length, with an `ACKNOWLEDGE` dismiss action.
 - `src/ui/matchView.ts` — The 3-panel **Match Overview** screen:
   - **Left: Supporters Cam** (recessed CCTV frame with a packed terrace of retro SVG silhouettes, scarves, flags, banners, torches + caption). Reacts to the combination of City Mood and live scoreline: healthy moods (`CALM`/`RESTLESS`) stay hopeful at 0-0, while `HOSTILE`/`BOILING` start angrily and ease down if the team leads.
   - **Center: Eagle-View Pitch** (flat green rectangle, white lines, moving team dots reflecting possession/attacks, live commentary log, live rival scores ticker, Mentality controls) plus the 2-head commentary booth (routine banter every ~10 game minutes, immediate overrides for goals/reds/injuries/penalties/woodwork with a ~2.2s display hold at 1x).
