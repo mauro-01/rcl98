@@ -35,8 +35,11 @@
   - Generates minute-by-minute events (chances, shots, goals, yellow/red cards, injuries, saves, penalties).
   - Supports **Instant Sim** (headless, auto-subbing exhausted/injured players) and **Interactive Watch Match** (tick-based 90-minute stream at `1x / 3x / Instant` speed with pause and mentality switch; manual subs disabled).
 - `src/engine/transfers.ts` — Active **January Transfer Window only (Jan 1 – Jan 31)**:
-  - Browse/filter realistic targets from other clubs and free agents by specific role (`ALL`, `GK`, `LB`, `CB`, `RB`, `LM`, `CM`, `RM`, `LW`, `ST`, `RW`), with sortable `OVR` / `Value` columns.
+  - Browse/filter realistic targets from other clubs and free agents by specific role (`ALL`, `GK`, `LB`, `CB`, `RB`, `LM`, `CM`, `RM`, `LW`, `ST`, `RW`), with sortable `OVR` / `Value` columns, plus a `LISTED` filter toggle.
   - One-click permanent Bid / Sign (free agents) with immediate clear feedback (Accept / Reject / Counter). No loans.
+  - **Own squad + live lifecycle:** your players also appear in the wanted list (blue `CURRENTLY WITH US` badge, greyed, non-purchasable). Rows are derived from live squads: selling a player moves his row to the buyer as greyed `LOCKED`; buying one moves his row into your squad as `CURRENTLY WITH US`.
+  - **Listed discount:** `LISTED` players have lower asking/reserve prices, softer wage/counter resistance, more counter tolerance and lower hardball/blacklist odds.
+  - **Relegation-battle rules:** ambitious players at title-contender clubs refuse to join a struggling/bottom-five manager once the window is open (hidden before it opens). Clubs in the bottom five may blacklist the manager on contact for poaching a relegation rival (rolled per bid/offer, never pre-greyed in the list).
   - AI clubs occasionally submit bids for your players; rejecting bids may upset high-`ambition` players (probabilistic, never guaranteed).
   - **Deadline Day (Jan 31):** Trigger 1–2 urgent surprise offers (incoming bid for a starter or a cut-wage veteran offering himself).
 - `src/engine/training.ts` — Weekly 2-click training:

@@ -19,6 +19,8 @@ export interface TransferFilter {
   dir: SortDir;
   /** Only show roles that exist in the manager's current formation. */
   tacticOnly: boolean;
+  /** Only show players transfer-listed by their club. */
+  listedOnly: boolean;
 }
 
 export interface TargetRow {
@@ -37,6 +39,8 @@ export interface TargetRow {
   refuses: boolean;
   /** Player already moved this transfer window — locked, won't move again. */
   locked: boolean;
+  /** Player already belongs to the manager's squad — non-purchasable. */
+  mine: boolean;
 }
 
 export type BidOutcome =
@@ -73,6 +77,24 @@ export function isBlocked(state: SaveState, clubId: string | null): boolean {
   return clubId !== null && state.blockedClubs.includes(clubId);
 }
 
+/**
+ * Bottom-five clubs see the manager as a direct relegation rival and may blacklist him for
+ * making contact at all. Rolled only when the manager bids/offers; never pre-applied in the list.
+ */
+function rivalContactRoll(state: SaveState, club: Team): boolean {
+  if (!windowOpen(state)) return false;
+  if (club.id === state.clubId) return false;
+  if (!relegationRivals(state).has(club.id)) return false;
+  return useRng(state, (rng) => rng.chance(0.28));
+}
+
+function blacklistForContact(state: SaveState, club: Team, player: Player): BidOutcome {
+  if (!state.blockedClubs.includes(club.id)) state.blockedClubs.push(club.id);
+  const text = `${club.name} are a relegation rival and refuse to do business with you — they have BLACKLISTED you for the rest of the season over your approach for ${player.name}.`;
+  log(state, text);
+  return { status: 'REJECTED', text };
+}
+
 /** Transfer refusals are only revealed once the January window is actually open. */
 function windowOpen(state: SaveState): boolean {
   const v = dateNum(state.date);
@@ -93,10 +115,7 @@ export function marketTotal(state: SaveState, mode: TargetMode): number {
   let total = 0;
   if (mode === 'ALL' || mode === 'FREE') total += state.freeAgents.length;
   if (mode !== 'FREE') {
-    for (const t of state.league.teams) {
-      if (t.id === state.clubId) continue;
-      total += t.squad.length;
-    }
+    for (const t of state.league.teams) total += t.squad.length;
   }
   return total;
 }
@@ -106,25 +125,33 @@ function pushTransferLog(state: SaveState, record: TransferRecord): void {
 }
 
 export function askingPrice(p: Player): number {
-  const raw = p.listed ? p.value * 0.85 : p.value * 1.15;
+  const raw = p.listed ? p.value * 0.8 : p.value * 1.15;
   return Math.max(50, Math.round(raw / 10) * 10);
 }
 
 /**
- * Hidden reserve price, anchored on the player's value (listed players haggle cheaper, unlisted
- * ones want a premium) and never above the public asking price. No salary is ever mixed in.
+ * Hidden reserve price, anchored on the player's value (listed players haggle much cheaper,
+ * unlisted ones want a premium) and never above the public asking price. No salary is ever mixed in.
  */
 export function reservePrice(p: Player, rng: RNG): number {
-  const raw = p.listed ? p.value * rng.range(0.72, 0.92) : p.value * rng.range(1.0, 1.25);
+  const raw = p.listed ? p.value * rng.range(0.6, 0.85) : p.value * rng.range(1.0, 1.25);
   const capped = Math.min(raw, askingPrice(p));
   return Math.max(50, Math.round(capped / 10) * 10);
+}
+
+/** Bottom five clubs in the live league table are relegation-battle rivals. */
+export function relegationRivals(state: SaveState): Set<string> {
+  return new Set(sortTable(state.league.table).slice(15).map((r) => r.teamId));
 }
 
 /** Contender-club stars with ambition refuse to drop into a relegation scrap. */
 export function refusesToJoin(state: SaveState, club: Team | null, player: Player): boolean {
   if (!club) return false;
+  const rivals = relegationRivals(state);
   const mine = clubOf(state, state.clubId);
-  return club.tier === 'CONTENDER' && mine.tier === 'SCRAPPER' && player.traits.ambition > 60;
+  const mineInBattle = mine.tier === 'SCRAPPER' || rivals.has(mine.id);
+  if (!mineInBattle || rivals.has(club.id)) return false;
+  return club.tier === 'CONTENDER' && player.traits.ambition > 60;
 }
 
 export function avgOvr(squad: Player[]): number {
@@ -156,39 +183,44 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
         blocked: false,
         refuses: false,
         locked: false,
+        mine: false,
       });
     }
   }
   if (filter.mode !== 'FREE') {
     const revealRefusals = windowOpen(state);
     for (const t of state.league.teams) {
-      if (t.id === state.clubId) continue;
+      const mine = t.id === state.clubId;
       const blocked = isBlocked(state, t.id);
       for (const p of t.squad) {
         rows.push({
           player: p,
           clubId: t.id,
           clubName: t.name,
-          asking: askingPrice(p),
+          asking: mine ? 0 : askingPrice(p),
           free: false,
           listed: p.listed,
-          counter: state.counterOffers[p.id] ?? null,
+          counter: mine ? null : state.counterOffers[p.id] ?? null,
           salary: transferSalary(p),
-          blocked,
-          refuses: revealRefusals && refusesToJoin(state, t, p),
+          blocked: !mine && blocked,
+          refuses: !mine && revealRefusals && refusesToJoin(state, t, p),
           locked: movedThisWindow(state, p.id),
+          mine,
         });
       }
     }
   }
   let out = rows.filter((r) => filter.pos === 'ALL' || r.player.pos === filter.pos);
+  if (filter.listedOnly) out = out.filter((r) => r.listed);
   if (filter.tacticOnly) {
     const roles = new Set<Pos>(FORMATION_LAYOUT[state.formation].map((s) => s.pos));
     out = out.filter((r) => roles.has(r.player.pos));
   }
   const maxFee = filter.maxFee;
-  if (maxFee !== null) out = out.filter((r) => r.free || r.player.value <= maxFee);
-  if (filter.hideOverBudget) out = out.filter((r) => r.player.value <= state.budget);
+  if (maxFee !== null) out = out.filter((r) => r.mine || r.free || r.player.value <= maxFee);
+  // Strict affordability: fee actually shown (counter ?? asking) plus signing salary.
+  // Free agents ask 0, so the check naturally reduces to salary <= budget.
+  if (filter.hideOverBudget) out = out.filter((r) => r.mine || (r.counter ?? r.asking) + r.salary <= state.budget);
   const dir = filter.dir === 'asc' ? 1 : -1;
   const feeOf = (r: TargetRow): number => r.counter ?? r.asking;
   const metric = (r: TargetRow): number => (filter.sort === 'ovr' ? r.player.ovr : feeOf(r));
@@ -228,6 +260,7 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       blocked: isBlocked(state, club.id),
       refuses: windowOpen(state) && refusesToJoin(state, club, player),
       locked: movedThisWindow(state, player.id),
+      mine: false,
     };
   }
   const fa = state.freeAgents.find((p) => p.id === playerId);
@@ -244,6 +277,7 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       blocked: false,
       refuses: false,
       locked: false,
+      mine: false,
     };
   }
   return null;
@@ -287,8 +321,9 @@ function completeSigning(state: SaveState, player: Player, from: Team | null, fe
 /** Stage two: the club accepted the fee, now the player's agent haggles over salary. */
 function playerTerms(state: SaveState, player: Player, fee: number, baseSalary: number, lead: string): BidOutcome {
   const salary = useRng(state, (rng) => {
-    const greed = clamp((player.traits.ambition - 40) / 100, 0, 0.5) + (player.ovr >= 75 ? 0.15 : 0);
-    const mult = 1 + rng.range(0.05, 0.25 + greed);
+    const listedRelief = player.listed ? -0.1 : 0;
+    const greed = clamp((player.traits.ambition - 40) / 100, 0, 0.5) + (player.ovr >= 75 ? 0.15 : 0) + listedRelief;
+    const mult = 1 + rng.range(0.05, Math.max(0.1, 0.25 + greed));
     return Math.max(baseSalary, Math.round((baseSalary * mult) / 5) * 5);
   });
   return {
@@ -307,7 +342,7 @@ function playerTerms(state: SaveState, player: Player, fee: number, baseSalary: 
 function acceptsTermsCleanly(state: SaveState, player: Player, fee: number, listed: boolean): boolean {
   const ratio = fee > 0 && player.value > 0 ? fee / player.value : 1;
   const feePush = clamp((ratio - 1) * 0.5, -0.2, 0.2);
-  const listedPush = listed ? 0.15 : 0;
+  const listedPush = listed ? 0.28 : 0;
   const ambitionDrag = clamp((player.traits.ambition - 50) / 250, -0.2, 0.2);
   const chance = clamp(0.5 + feePush + listedPush - ambitionDrag, 0.05, 0.9);
   return useRng(state, (rng) => rng.chance(chance));
@@ -393,10 +428,12 @@ export function negotiateWage(
   if (mine.squad.length >= 28) return { status: 'WALKED', text: 'Your squad is full (28). Sell someone first.' };
 
   const ratio = offer / demand;
+  // Transfer-listed players have less leverage: softer acceptance floor and cheaper counters.
+  const listed = player.listed;
   const rolled = useRng(state, (rng) => ({
-    soft: rng.range(0.86, 0.94),
-    floor: rng.range(0.6, 0.7),
-    split: rng.range(0.45, 0.65),
+    soft: listed ? rng.range(0.78, 0.88) : rng.range(0.86, 0.94),
+    floor: listed ? rng.range(0.48, 0.6) : rng.range(0.6, 0.7),
+    split: listed ? rng.range(0.55, 0.75) : rng.range(0.45, 0.65),
   }));
   if (ratio >= rolled.soft) {
     const done = completeTerms(state, playerId, fee, offer);
@@ -452,6 +489,7 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
   if (movedThisWindow(state, playerId)) {
     return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
   }
+  if (rivalContactRoll(state, club)) return blacklistForContact(state, club, player);
   if (refusesToJoin(state, club, player)) {
     return {
       status: 'REJECTED',
@@ -487,6 +525,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
   if (movedThisWindow(state, playerId)) {
     return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
   }
+  if (rivalContactRoll(state, club)) return blacklistForContact(state, club, player);
   const pending = state.counterOffers[playerId];
   if (pending !== undefined && fee >= pending) {
     return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
@@ -494,7 +533,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
 
   const rolled = useRng(state, (rng) => {
     const threshold = reservePrice(player, rng);
-    const hardball = rng.chance(player.listed ? 0.08 : 0.35);
+    const hardball = rng.chance(player.listed ? 0.03 : 0.35);
     return { threshold, hardball };
   });
 
@@ -508,7 +547,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
   const gap = fee / rolled.threshold;
   // Way-too-low offers can burn the bridge for the rest of the season.
   if (gap < 0.5) {
-    const blacklisted = useRng(state, (rng) => rng.chance(player.listed ? 0.12 : gap < 0.35 ? 0.65 : 0.35));
+    const blacklisted = useRng(state, (rng) => rng.chance(player.listed ? 0.06 : gap < 0.35 ? 0.65 : 0.35));
     if (blacklisted) {
       if (!state.blockedClubs.includes(club.id)) state.blockedClubs.push(club.id);
       const text = `${club.name} are furious at your ${money(fee)} offer for ${player.name} — they have BLACKLISTED you for the rest of the season.`;
@@ -516,7 +555,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
       return { status: 'REJECTED', text };
     }
   }
-  const counterAt = gap >= 0.82 || (player.listed && gap >= 0.62);
+  const counterAt = gap >= 0.82 || (player.listed && gap >= 0.55);
   if (counterAt && !rolled.hardball) {
     state.counterOffers[playerId] = rolled.threshold;
     return {

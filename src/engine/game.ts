@@ -23,7 +23,7 @@ import type {
 export const TOTAL_MATCHDAYS = 38;
 export const FIRST_MATCHDAY = 18;
 /** Bumped whenever the save schema changes; older saves are discarded. */
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 
 /** Specialist doctor fee in £k, paid from the transfer budget. */
 export const DOCTOR_COST = 150;
@@ -229,6 +229,13 @@ export function simFullMatchday(state: SaveState): void {
   const session = beginMatchday(state, true);
   tickSession(session, 200);
   finishMatchday(state, session);
+}
+
+/** Fast-forwards every remaining matchday of the season, stopping on a verdict (relegation, survival or sacking). */
+export function simulateToSeasonEnd(state: SaveState): void {
+  while (!state.verdict && state.matchday <= TOTAL_MATCHDAYS) {
+    simFullMatchday(state);
+  }
 }
 
 export function pointsToSafety(state: SaveState): number {
