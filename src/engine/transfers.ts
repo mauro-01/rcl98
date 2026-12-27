@@ -1,9 +1,9 @@
 import { RNG, mixSeed, useRng } from './rng';
 import { calcOvr, calcValue, calcWage, lineOf, makePlayer } from './generator';
-import { formatDate } from './dates';
+import { dateNum, formatDate, WINDOW_CLOSE_NUM, WINDOW_OPEN_NUM } from './dates';
 import { money, sortTable, teamById } from './league';
 import { FORMATION_LAYOUT } from './matchSim';
-import type { IncomingOffer, Player, Pos, PosLine, SaveState, Team } from './types';
+import type { IncomingOffer, Player, Pos, PosLine, SaveState, Team, TransferRecord } from './types';
 
 export type TargetMode = 'ALL' | 'BUY' | 'FREE';
 export type TargetSort = 'ovr' | 'value';
@@ -35,6 +35,8 @@ export interface TargetRow {
   blocked: boolean;
   /** Player flatly refuses to drop into a relegation battle — never worth a bid. */
   refuses: boolean;
+  /** Player already moved this transfer window — locked, won't move again. */
+  locked: boolean;
 }
 
 export type BidOutcome =
@@ -52,18 +54,55 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** Every signing costs a salary too, drawn from the same budget as the fee. */
+/**
+ * Every signing costs a salary too, drawn from the same budget as the fee.
+ * Tiered on OVR so an elite player commands several times a squad filler's wages.
+ */
 export function transferSalary(p: Player): number {
-  return Math.max(20, Math.round(p.wage / 8 / 10) * 10);
+  const ovr = p.ovr;
+  const base =
+    ovr < 70
+      ? 25 + Math.max(0, ovr - 55) * 1.5
+      : ovr < 80
+        ? 60 + (ovr - 70) * 4.5
+        : 125 + (ovr - 80) * 9;
+  return Math.max(25, Math.round(base / 5) * 5);
 }
 
 export function isBlocked(state: SaveState, clubId: string | null): boolean {
   return clubId !== null && state.blockedClubs.includes(clubId);
 }
 
-/** Shared market eligibility so the wanted list and rival rumours always cover the same players. */
-function isTargetEligible(state: SaveState, p: Player): boolean {
-  return p.listed || p.value <= state.budget * 1.4;
+/** Transfer refusals are only revealed once the January window is actually open. */
+function windowOpen(state: SaveState): boolean {
+  const v = dateNum(state.date);
+  return v >= WINDOW_OPEN_NUM && v <= WINDOW_CLOSE_NUM;
+}
+
+export function isTransferWindowOpen(state: SaveState): boolean {
+  return windowOpen(state);
+}
+
+/** A player who has already moved in this window cannot be moved again until it shuts. */
+export function movedThisWindow(state: SaveState, playerId: string): boolean {
+  return state.transferLog.some((r) => r.playerId === playerId);
+}
+
+/** Number of players in the market for the current MARKET mode, ignoring all other filters. */
+export function marketTotal(state: SaveState, mode: TargetMode): number {
+  let total = 0;
+  if (mode === 'ALL' || mode === 'FREE') total += state.freeAgents.length;
+  if (mode !== 'FREE') {
+    for (const t of state.league.teams) {
+      if (t.id === state.clubId) continue;
+      total += t.squad.length;
+    }
+  }
+  return total;
+}
+
+function pushTransferLog(state: SaveState, record: TransferRecord): void {
+  state.transferLog.push(record);
 }
 
 export function askingPrice(p: Player): number {
@@ -116,15 +155,16 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
         salary: transferSalary(p),
         blocked: false,
         refuses: false,
+        locked: false,
       });
     }
   }
   if (filter.mode !== 'FREE') {
+    const revealRefusals = windowOpen(state);
     for (const t of state.league.teams) {
       if (t.id === state.clubId) continue;
       const blocked = isBlocked(state, t.id);
       for (const p of t.squad) {
-        if (!isTargetEligible(state, p)) continue;
         rows.push({
           player: p,
           clubId: t.id,
@@ -135,7 +175,8 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
           counter: state.counterOffers[p.id] ?? null,
           salary: transferSalary(p),
           blocked,
-          refuses: refusesToJoin(state, t, p),
+          refuses: revealRefusals && refusesToJoin(state, t, p),
+          locked: movedThisWindow(state, p.id),
         });
       }
     }
@@ -149,15 +190,16 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
   if (maxFee !== null) out = out.filter((r) => r.free || r.player.value <= maxFee);
   if (filter.hideOverBudget) out = out.filter((r) => r.player.value <= state.budget);
   const dir = filter.dir === 'asc' ? 1 : -1;
-  const metric = (r: TargetRow): number => (filter.sort === 'ovr' ? r.player.ovr : r.player.value);
+  const feeOf = (r: TargetRow): number => r.counter ?? r.asking;
+  const metric = (r: TargetRow): number => (filter.sort === 'ovr' ? r.player.ovr : feeOf(r));
   out.sort(
     (a, b) =>
       dir * (metric(a) - metric(b)) ||
       b.player.ovr - a.player.ovr ||
-      a.asking - b.asking ||
+      feeOf(a) - feeOf(b) ||
       a.player.name.localeCompare(b.player.name),
   );
-  return out.slice(0, 120);
+  return out;
 }
 
 function findMarketPlayer(state: SaveState, playerId: string): { player: Player; club: Team } | null {
@@ -184,7 +226,8 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       counter: state.counterOffers[player.id] ?? null,
       salary: transferSalary(player),
       blocked: isBlocked(state, club.id),
-      refuses: refusesToJoin(state, club, player),
+      refuses: windowOpen(state) && refusesToJoin(state, club, player),
+      locked: movedThisWindow(state, player.id),
     };
   }
   const fa = state.freeAgents.find((p) => p.id === playerId);
@@ -200,6 +243,7 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       salary: transferSalary(fa),
       blocked: false,
       refuses: false,
+      locked: false,
     };
   }
   return null;
@@ -220,6 +264,18 @@ function completeSigning(state: SaveState, player: Player, from: Team | null, fe
   state.ledger.wages += salary;
   delete state.counterOffers[player.id];
   state.signings.push({ playerId: player.id, name: player.name, fee, salary });
+  pushTransferLog(state, {
+    date: formatDate(state.date),
+    playerId: player.id,
+    name: player.name,
+    pos: player.pos,
+    fromClubId: from ? from.id : null,
+    fromClub: from ? from.name : 'Free agency',
+    toClubId: mine.id,
+    toClub: mine.name,
+    fee,
+    mine: true,
+  });
   state.moodValue = clamp(state.moodValue - 4, 0, 100);
   const fromText = from ? from.name : 'free agency';
   log(
@@ -242,6 +298,34 @@ function playerTerms(state: SaveState, player: Player, fee: number, baseSalary: 
     baseSalary,
     salary,
   };
+}
+
+/**
+ * Some players sign on the listed salary at the first attempt; others haggle. The roll leans on
+ * the fee relative to the player's valuation, how transfer-listed he is and his hidden ambition.
+ */
+function acceptsTermsCleanly(state: SaveState, player: Player, fee: number, listed: boolean): boolean {
+  const ratio = fee > 0 && player.value > 0 ? fee / player.value : 1;
+  const feePush = clamp((ratio - 1) * 0.5, -0.2, 0.2);
+  const listedPush = listed ? 0.15 : 0;
+  const ambitionDrag = clamp((player.traits.ambition - 50) / 250, -0.2, 0.2);
+  const chance = clamp(0.5 + feePush + listedPush - ambitionDrag, 0.05, 0.9);
+  return useRng(state, (rng) => rng.chance(chance));
+}
+
+/** Either the player accepts the salary on the table, or his agent opens a wage haggle. */
+function playerTermsOrAccept(
+  state: SaveState,
+  player: Player,
+  fee: number,
+  salary: number,
+  lead: string,
+  listed: boolean,
+): BidOutcome {
+  if (!acceptsTermsCleanly(state, player, fee, listed)) return playerTerms(state, player, fee, salary, lead);
+  const done = completeTerms(state, player.id, fee, salary);
+  if (done.status !== 'ACCEPTED') return done;
+  return { status: 'ACCEPTED', text: `${lead} ${done.text}` };
 }
 
 /** Accepts the player's personal terms after the club agreed a fee. Deducts fee + salary. */
@@ -365,13 +449,16 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
     };
   }
   if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28). Sell someone first.' };
+  if (movedThisWindow(state, playerId)) {
+    return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
+  }
   if (refusesToJoin(state, club, player)) {
     return {
       status: 'REJECTED',
       text: `${player.name} refuses to drop into a relegation battle. He will not discuss terms.`,
     };
   }
-  return playerTerms(state, player, fee, salary, `${club.name} accept ${money(fee)}.`);
+  return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
 }
 
 /**
@@ -397,9 +484,12 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
     };
   }
   if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28). Sell someone first.' };
+  if (movedThisWindow(state, playerId)) {
+    return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
+  }
   const pending = state.counterOffers[playerId];
   if (pending !== undefined && fee >= pending) {
-    return playerTerms(state, player, fee, salary, `${club.name} accept ${money(fee)}.`);
+    return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
   }
 
   const rolled = useRng(state, (rng) => {
@@ -412,7 +502,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
     return { status: 'REJECTED', text: `${player.name} refuses to drop into a relegation battle. He will not discuss terms.` };
   }
   if (fee >= rolled.threshold) {
-    return playerTerms(state, player, fee, salary, `${club.name} accept ${money(fee)}.`);
+    return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
   }
 
   const gap = fee / rolled.threshold;
@@ -453,7 +543,7 @@ export function signFreeAgent(state: SaveState, playerId: string): BidOutcome {
   if (salary > state.budget) {
     return { status: 'REJECTED', text: `${player.name} wants ${money(salary)} salary — you only have ${money(state.budget)}.` };
   }
-  return playerTerms(state, player, 0, salary, 'He is a free agent, so there is no fee.');
+  return playerTermsOrAccept(state, player, 0, salary, 'He is a free agent, so there is no fee.', true);
 }
 
 /** Manager opt-in / opt-out for the transfer list; only transferable players attract bids. */
@@ -514,6 +604,18 @@ function completeSale(state: SaveState, offer: IncomingOffer, player: Player, fe
   buyer.squad.push(player);
   state.budget += fee;
   state.ledger.transferIn += fee;
+  pushTransferLog(state, {
+    date: formatDate(state.date),
+    playerId: player.id,
+    name: player.name,
+    pos: player.pos,
+    fromClubId: mine.id,
+    fromClub: mine.name,
+    toClubId: buyer.id,
+    toClub: buyer.name,
+    fee,
+    mine: true,
+  });
   state.moodValue = clamp(state.moodValue + 6, 0, 100);
   for (const p of mine.squad) p.morale = clamp(p.morale - 2, 0, 100);
   const text = `SOLD: ${player.name} joins ${buyer.name} for ${money(fee)}.`;
@@ -645,15 +747,20 @@ export interface RivalRumour {
   rivalId: string;
   rivalName: string;
   listed: boolean;
-  bid: number;
+  /** Rival bid in £k; null while the window is shut (passive interest only). */
+  bid: number | null;
+  /** True when the rival has actually tabled an offer (window open). */
+  offer: boolean;
 }
 
 /**
  * Relegation rivals circling the same targets. Derived deterministically from live squads on each
- * render (no save field), so a gazumped signing drops out of the list immediately.
+ * render (no save field), so a gazumped signing drops out of the list immediately. Rival offers
+ * are only generated while the window is open; before then it is passive interest only.
  */
 export function listRivalRumours(state: SaveState): RivalRumour[] {
   const rng = new RNG(mixSeed(state.seed, state.matchday, 811));
+  const open = windowOpen(state);
   const table = sortTable(state.league.table);
   let rivals = table
     .slice(14)
@@ -677,8 +784,7 @@ export function listRivalRumours(state: SaveState): RivalRumour[] {
       if (t.id === state.clubId || t.id === rival.id) continue;
       for (const p of t.squad) {
         if (used.has(p.id) || lineOf(p.pos) !== wantedLine) continue;
-        // Same eligibility as the wanted list: every rumour target must be findable there.
-        if (!isTargetEligible(state, p)) continue;
+        if (movedThisWindow(state, p.id)) continue;
         if (!(p.listed || p.ovr >= rivalAvg - 6)) continue;
         candidates.push({ player: p, club: t });
       }
@@ -689,7 +795,7 @@ export function listRivalRumours(state: SaveState): RivalRumour[] {
     );
     const pick = rng.pick(candidates.slice(0, 8));
     used.add(pick.player.id);
-    const bid = Math.max(50, Math.round((pick.player.value * rng.range(0.8, 1.2)) / 10) * 10);
+    const bid = open ? Math.max(50, Math.round((pick.player.value * rng.range(0.8, 1.2)) / 10) * 10) : null;
     out.push({
       player: pick.player,
       clubId: pick.club.id,
@@ -698,9 +804,57 @@ export function listRivalRumours(state: SaveState): RivalRumour[] {
       rivalName: rival.name,
       listed: pick.player.listed,
       bid,
+      offer: open,
     });
   }
   return out;
+}
+
+/**
+ * AI clubs do business among themselves while the window is open. Every move is appended to the
+ * transfer log (which is never trimmed) and locks the player for the rest of the window.
+ */
+export function rollAiTransfers(state: SaveState, rng: RNG): void {
+  if (!windowOpen(state)) return;
+  const moves = rng.int(1, 2);
+  for (let i = 0; i < moves; i++) {
+    const pool = state.league.teams.filter((t) => t.id !== state.clubId);
+    if (pool.length < 2) return;
+    const buyers = pool.filter((t) => t.squad.length < 28);
+    if (buyers.length === 0) return;
+    const buyer = rng.pick(buyers);
+    const sellers = pool.filter((t) => t.id !== buyer.id && t.squad.length > 18);
+    if (sellers.length === 0) continue;
+    const seller = rng.pick(sellers);
+    const candidates = seller.squad.filter(
+      (p) => p.injuredWeeks === 0 && !p.transferable && !movedThisWindow(state, p.id),
+    );
+    if (candidates.length === 0) continue;
+    const listed = candidates.filter((p) => p.listed);
+    const player = rng.pick(listed.length > 0 && rng.chance(0.7) ? listed : candidates);
+    const fee = Math.max(50, Math.round((player.value * rng.range(0.8, 1.25)) / 10) * 10);
+    seller.squad = seller.squad.filter((p) => p.id !== player.id);
+    player.listed = false;
+    player.transferable = false;
+    player.freeAgent = false;
+    buyer.squad.push(player);
+    pushTransferLog(state, {
+      date: formatDate(state.date),
+      playerId: player.id,
+      name: player.name,
+      pos: player.pos,
+      fromClubId: seller.id,
+      fromClub: seller.name,
+      toClubId: buyer.id,
+      toClub: buyer.name,
+      fee,
+      mine: false,
+    });
+    log(
+      state,
+      `TRANSFER: ${player.name} (${player.pos}, ${player.ovr}) joins ${buyer.name} from ${seller.name} for ${money(fee)}.`,
+    );
+  }
 }
 
 

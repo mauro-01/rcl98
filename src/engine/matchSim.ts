@@ -729,7 +729,7 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
     const why = wanted.injuredWeeks > 0 ? `injured (${wanted.injuredWeeks}w)` : 'suspended';
     out.push({
       key: `out:${i}:${replacement.id}`,
-      text: `${wanted.name} is ${why} — suggest ${replacement.name} starts in the ${slots[i].pos} slot.`,
+      text: `${wanted.name} (${slots[i].pos}) is ${why} — suggest ${replacement.name} starts next match.`,
       slot: i,
       outId: wanted.id,
       inId: replacement.id,
@@ -751,8 +751,8 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
     if (!tired && !upgrade) continue;
     const text =
       starter.fitness < 62
-        ? `${starter.name} is tired (${Math.round(starter.fitness)}% fitness) — suggest ${rep.name} starts next match.`
-        : `${starter.name} (${slotOvr(starter, slots[i].pos)} in the ${slots[i].pos} slot) is off form — suggest ${rep.name} (${slotOvr(rep, slots[i].pos)}) starts next match.`;
+        ? `${starter.name} (${slots[i].pos}) is tired — suggest ${rep.name} starts next match.`
+        : `${starter.name} (${slots[i].pos}) is off form — suggest ${rep.name} starts next match.`;
     const score = (tired ? 10 : 0) + gain + (68 - starter.fitness) * 0.2;
     tips.push({
       suggestion: {

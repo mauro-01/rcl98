@@ -174,6 +174,22 @@ export interface SigningRecord {
   salary: number;
 }
 
+/** Append-only record of a completed move in the January window (AI-to-AI or involving the manager). */
+export interface TransferRecord {
+  date: string;
+  playerId: string;
+  name: string;
+  pos: Pos;
+  fromClubId: string | null;
+  fromClub: string;
+  toClubId: string;
+  toClub: string;
+  /** £k */
+  fee: number;
+  /** True when the manager's club was either side of the deal. */
+  mine: boolean;
+}
+
 export interface MatchHistoryEntry {
   md: number;
   res: ResultKind;
@@ -245,6 +261,8 @@ export interface SaveState {
   history: MatchHistoryEntry[];
   /** Club ids that have blacklisted the manager for the rest of the season after a lowball. */
   blockedClubs: string[];
+  /** Append-only ledger of completed moves in this window; moved players are locked for the window. */
+  transferLog: TransferRecord[];
 }
 
 // ---------------------------------------------------------------- live match

@@ -1332,18 +1332,6 @@ input[type='number'] {
   font-weight: bold;
 }
 
-.row-blocked td {
-  background: #ffd7d7;
-  color: #800000;
-}
-
-.blocked-club,
-.blocked-label {
-  color: #c00000;
-  font-weight: bold;
-  font-size: 10px;
-}
-
 .medical-table th,
 .medical-table td {
   font-size: 10px;
@@ -1428,6 +1416,19 @@ input[type='range']::-moz-range-thumb {
   background: #c00000;
   padding: 0 3px;
   letter-spacing: 0.5px;
+}
+
+.badge-locked {
+  font-size: 9px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #808080;
+  padding: 0 3px;
+  letter-spacing: 0.5px;
+}
+
+.latest-transfers td {
+  word-break: break-word;
 }
 
 .row-refuses td {

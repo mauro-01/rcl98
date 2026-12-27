@@ -50,6 +50,7 @@ import {
 } from '../engine/matchSim';
 import {
   acceptOffer,
+  askingPrice,
   bidForPlayer,
   completeTerms,
   counterIncomingOffer,
@@ -57,6 +58,7 @@ import {
   listRivalRumours,
   listTargets,
   makeOffer,
+  marketTotal,
   negotiateWage,
   refusesToJoin,
   rejectOffer,
@@ -119,12 +121,16 @@ interface AssistEntry {
   key: string;
   text: string;
   status: AssistStatus;
+  slot: number;
+  outId: string;
+  inId: string;
 }
 
 interface AssistShown {
   key: string;
   text: string;
   slot: number;
+  outId: string;
   inId: string;
 }
 
@@ -568,26 +574,36 @@ function transferCell(p: Player): string {
   }">${p.transferable ? 'ON' : 'OFF'}</button></td>`;
 }
 
-/** Best pitch slot for a bench player: natural role first, then slot value, then the weakest occupant. */
+/** Formation roles a bench player genuinely covers for the ★ star (same position family). */
+const STAR_ROLES: Record<Pos, Pos[]> = {
+  GK: ['GK'],
+  LB: ['LB'],
+  CB: ['CB'],
+  RB: ['RB'],
+  LM: ['LM', 'LW'],
+  CM: ['CM'],
+  RM: ['RM', 'RW'],
+  LW: ['LW', 'LM'],
+  ST: ['ST'],
+  RW: ['RW', 'RM'],
+};
+
+/** Best pitch slot for a bench player: largest net OVR gain over the current occupant. */
 function suggestSlotFor(p: Player): number | null {
   const slots = FORMATION_LAYOUT[state.formation];
   const resolved = resolveXI(currentClub(state), state.startingXI, state.formation);
   const candidates = slots
     .map((slot, i) => {
       const fit = posFit(p.pos, slot.pos);
+      if (fit === 'WRONG') return null;
       const occ = resolved.assigned[i];
-      return {
-        slot,
-        i,
-        sameLine: (p.pos === 'GK') === (slot.pos === 'GK'),
-        rank: fit === 'NATURAL' ? 0 : fit === 'ADJACENT' ? 1 : 2,
-        value: slotOvr(p, slot.pos),
-        occValue: occ ? slotOvr(occ, slot.pos) : -999,
-      };
+      const value = slotOvr(p, slot.pos);
+      const gain = occ ? value - slotOvr(occ, slot.pos) : 999;
+      return { i, rank: fit === 'NATURAL' ? 0 : 1, gain, value };
     })
-    .filter((c) => c.sameLine);
+    .filter((c): c is { i: number; rank: number; gain: number; value: number } => c !== null);
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a.rank - b.rank || b.value - a.value || a.occValue - b.occValue);
+  candidates.sort((a, b) => b.gain - a.gain || a.rank - b.rank || b.value - a.value || a.i - b.i);
   return candidates[0].i;
 }
 
@@ -597,15 +613,30 @@ function assistPanelHtml(club: Team): string {
   const resolved = new Map<string, AssistEntry>();
   for (const e of ui.assistLog) resolved.set(e.key, e);
 
+  // Roll back any accepted/applied tip when the current XI no longer has that swap.
+  for (const [key, e] of resolved) {
+    if (e.status === 'REJECTED') continue;
+    const inSlot = (state.startingXI[e.slot] ?? null) === e.inId;
+    const starterBack = state.startingXI.includes(e.outId);
+    if (!inSlot || starterBack) resolved.delete(key);
+  }
+
   // Tips that vanished because the manager made the change himself now show as APPLIED.
   for (const seen of ui.assistShown) {
     if (resolved.has(seen.key) || current.some((s) => s.key === seen.key)) continue;
     if ((state.startingXI[seen.slot] ?? null) === seen.inId) {
-      resolved.set(seen.key, { key: seen.key, text: seen.text, status: 'APPLIED' });
+      resolved.set(seen.key, {
+        key: seen.key,
+        text: seen.text,
+        status: 'APPLIED',
+        slot: seen.slot,
+        outId: seen.outId,
+        inId: seen.inId,
+      });
     }
   }
   ui.assistLog = Array.from(resolved.values());
-  ui.assistShown = current.map((s) => ({ key: s.key, text: s.text, slot: s.slot, inId: s.inId }));
+  ui.assistShown = current.map((s) => ({ key: s.key, text: s.text, slot: s.slot, outId: s.outId, inId: s.inId }));
 
   const pendingRows = current
     .filter((s) => !resolved.has(s.key))
@@ -644,15 +675,16 @@ function squadHtml(): string {
       pool.slice().sort((a, b) => slotOvr(b, activeSlot.pos) - slotOvr(a, activeSlot.pos) || b.ovr - a.ovr)[0] ?? null;
   }
 
-  // Always-on stars: bench player whose natural OVR beats the best starter in their position.
-  const starterBestByPos = new Map<Pos, number>();
-  slots.forEach((slot, i) => {
-    const occ = resolved.assigned[i];
-    if (!occ) return;
-    const score = slotOvr(occ, slot.pos);
-    const prev = starterBestByPos.get(slot.pos);
-    if (prev === undefined || score > prev) starterBestByPos.set(slot.pos, score);
-  });
+  // A bench player earns a star only when the formation actually has a role in his position family.
+  const beatsAnyStarter = (p: Player): boolean => {
+    const eligible = STAR_ROLES[p.pos];
+    return slots.some((slot, i) => {
+      if (!eligible.includes(slot.pos)) return false;
+      const occ = resolved.assigned[i];
+      if (!occ) return false;
+      return slotOvr(p, slot.pos) > slotOvr(occ, slot.pos);
+    });
+  };
 
   const xiRows = slots
     .map((slot, i) => {
@@ -688,13 +720,16 @@ function squadHtml(): string {
         const staged = ui.benchSel === p.id ? ' row-picked' : '';
         const pickable = !unavailable ? ' pickable' : '';
         const action = !unavailable ? ` data-action="bench:${p.id}"` : '';
-        const starred = activeSlot ? bestForSlot?.id === p.id : (starterBestByPos.get(p.pos) ?? Infinity) < p.ovr;
+        const starredBest = activeSlot !== null && bestForSlot?.id === p.id;
+        const starred = starredBest || (!unavailable && beatsAnyStarter(p));
         const ovrCell =
           activeSlot && !unavailable
             ? `<b>${slotOvr(p, activeSlot.pos)}</b> <span class="muted">(${p.ovr})</span>`
             : `<b>${p.ovr}</b>`;
         const star = starred
-          ? `<span class="star" title="${activeSlot ? 'Best available replacement for this slot' : 'Rated above the current starter in his position'}">★</span>`
+          ? `<span class="star" title="${
+              starredBest ? 'Best available replacement for this slot' : 'Rated above a current starter in a role your formation uses'
+            }">★</span>`
           : '';
         return `<tr class="${cls}${staged}${pickable}"${action}>
           <td>${p.pos}</td>
@@ -723,7 +758,7 @@ function squadHtml(): string {
     ? 'The sub is staged and his best slot is highlighted on the pitch. Click the highlighted slot to complete the swap, or click another sub.'
     : activeSlot
       ? '<span class="legend-nat">NATURAL ROLE</span> <span class="legend-adj">OUT OF ROLE (−5)</span> <span class="legend-star">★ BEST REPLACEMENT</span>'
-      : 'Click a sub to highlight his best pitch slot, then click the highlighted slot to complete the swap. Or click a pitch slot first and pick from the bench. ★ = reserve rated above the current starter in his position.';
+      : 'Click a sub to highlight his best pitch slot, then click the highlighted slot to complete the swap. Or click a pitch slot first and pick from the bench. ★ = reserve rated above the current starter in a role your formation uses.';
 
   const assistHtml = assistPanelHtml(club);
 
@@ -819,9 +854,12 @@ function xiTag(p: Player, xiIds: Set<string>): string {
 function transfersHtml(): string {
   const open = isWindowOpen(state);
   const rows = listTargets(state, ui.filter);
+  const total = marketTotal(state, ui.filter.mode);
   const club = currentClub(state);
   const resolved = resolveXI(club, state.startingXI, state.formation);
   const xiIds = new Set(resolved.xi.map((p) => p.id));
+  const rumours = listRivalRumours(state);
+  const rumourByPlayer = new Map(rumours.map((r) => [r.player.id, r]));
 
   const offersHtml =
     state.offers.length === 0
@@ -839,54 +877,71 @@ function transfersHtml(): string {
   const targetRows = rows
     .map((r) => {
       const p = r.player;
+      const fee = r.counter ?? r.asking;
+      const refuses = open && r.refuses;
+      const rumour = rumourByPlayer.get(p.id);
+      const status = r.free
+        ? 'Free Agent'
+        : r.locked
+          ? 'LOCKED'
+          : rumour
+            ? `${rumour.rivalName} ${rumour.offer ? 'made an offer' : 'shows interest'}`
+            : r.listed
+              ? 'Listed'
+              : '';
       const blockedTip = 'This club has blacklisted you for the rest of the season';
       const refusesTip = 'Refuses to drop into a relegation battle — he will not discuss terms';
+      const lockedTip = "Joined in last transfer window. Won't move again";
+      const rumourTip = rumour ? (rumour.bid !== null ? `Rival bid ${money(rumour.bid)}` : 'Passive interest — window closed') : '';
       const action = !open
         ? '<span class="muted">CLOSED</span>'
-        : r.refuses
+        : refuses
           ? `<span class="badge-refuses" title="${refusesTip}">REFUSES</span>`
-          : r.free
-            ? `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your budget">SIGN FREE</button>`
-            : r.blocked
-              ? `<button disabled title="${blockedTip}">BID</button> <button disabled title="${blockedTip}">MAKE OFFER</button> <span class="blocked-label">BLACKLISTED</span>`
-              : `<button data-action="bid:${p.id}" title="Pay ${money(r.counter ?? r.asking)} + ${money(r.salary)} salary">BID</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE OFFER</button>`;
+          : r.blocked
+            ? `<span class="badge-refuses" title="${blockedTip}">BLACKLISTED</span>`
+            : r.locked
+              ? `<span class="badge-locked" title="${lockedTip}">LOCKED</span>`
+              : r.free
+                ? `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your budget">SIGN FREE</button>`
+                : `<button data-action="bid:${p.id}" title="Pay ${money(fee)} + ${money(r.salary)} salary">PAY TRANSFER FEE</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE AN OFFER</button>`;
       const rowCls = [
         ui.targetId === p.id ? 'row-target' : '',
-        r.blocked ? 'row-blocked' : '',
-        r.refuses ? 'row-refuses' : '',
+        r.blocked || refuses ? 'row-refuses' : '',
       ]
         .filter(Boolean)
         .join(' ');
       return `<tr class="${rowCls}">
         <td>${p.name}${r.listed ? ' <span class="badge-listed" title="Transfer-listed by their club">LISTED</span>' : ''}</td>
         <td>${p.pos}</td><td class="num">${p.age}</td><td class="num"><b>${p.ovr}</b></td>
-        <td${r.blocked ? ' class="blocked-club" title="Blacklisted you for the rest of the season"' : ''}>${r.clubName}</td>
-        <td class="num">${money(p.value)}</td>
+        <td>${r.clubName}</td>
+        <td class="num">${money(fee)}</td>
         <td class="num">${money(r.salary)}</td>
+        <td${status ? (rumour ? ` title="${rumourTip}"` : r.locked ? ` title="${lockedTip}"` : '') : ' class="muted"'}>${status || '—'}</td>
         <td>${action}</td>
       </tr>`;
     })
     .join('');
 
-  const rumours = listRivalRumours(state);
   const rumourRows = rumours
     .map((r) => {
       const p = r.player;
       const blocked = isBlocked(state, r.clubId);
-      const refuses = refusesToJoin(state, teamById(state.league, r.clubId), p);
+      const asking = askingPrice(p);
+      const refuses = open && refusesToJoin(state, teamById(state.league, r.clubId), p);
       const action = !open
         ? '<span class="muted">CLOSED</span>'
-        : refuses
-          ? `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button> <span class="badge-refuses" title="Refuses to join a relegation battle">REFUSES</span>`
-          : `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button> ${
-              blocked
-                ? '<button disabled title="That club has blacklisted you for the rest of the season">BID</button>'
-                : `<button data-action="rumour-bid:${p.id}" title="Gazump the rival at the asking price">BID</button>`
-            }`;
-      return `<tr class="${blocked ? 'row-blocked' : refuses ? 'row-refuses' : ''}">
+        : `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button> ${
+            refuses
+              ? '<span class="badge-refuses" title="Refuses to join a relegation battle">REFUSES</span>'
+              : blocked
+                ? '<span class="badge-refuses" title="That club has blacklisted you for the rest of the season">BLACKLISTED</span>'
+                : `<button data-action="rumour-bid:${p.id}" title="Pay ${money(asking)} to gazump the rival">PAY TRANSFER FEE</button>`
+          }`;
+      const rivalSub = r.offer ? (r.listed ? 'LISTED TARGET' : 'TARGET') : 'PASSIVE INTEREST';
+      return `<tr class="${blocked || refuses ? 'row-refuses' : ''}">
         <td>${p.name}<br><span class="muted">${p.pos} · ${r.clubName}</span></td>
-        <td>${r.rivalName}<br><span class="muted">${r.listed ? 'LISTED TARGET' : 'TARGET'}</span></td>
-        <td class="num">${money(r.bid)}</td>
+        <td>${r.rivalName}<br><span class="muted">${rivalSub}</span></td>
+        <td class="num">${r.bid !== null ? money(r.bid) : '—'}</td>
         <td>${action}</td>
       </tr>`;
     })
@@ -894,7 +949,23 @@ function transfersHtml(): string {
   const rumourHtml =
     rumours.length === 0
       ? '<div class="muted">No rival activity in the market right now.</div>'
-      : `<table class="grid rumour-table"><thead><tr><th>TARGET</th><th>RIVAL</th><th class="num">BID</th><th></th></tr></thead><tbody>${rumourRows}</tbody></table>`;
+      : `<table class="grid rumour-table"><thead><tr><th>TARGET</th><th>RIVAL</th><th class="num">${open ? 'RIVAL BID' : 'INTEREST'}</th><th></th></tr></thead><tbody>${rumourRows}</tbody></table>`;
+
+  const transferLogRows = state.transferLog
+    .slice()
+    .reverse()
+    .map(
+      (r) => `<tr>
+        <td>${esc(r.name)} <span class="badge-locked" title="Joined in last transfer window. Won't move again">LOCKED</span><br><span class="muted">${r.pos} · ${r.date}</span></td>
+        <td>${esc(r.fromClub)} → ${esc(r.toClub)}</td>
+        <td class="num">${r.fee > 0 ? money(r.fee) : 'FREE'}</td>
+      </tr>`,
+    )
+    .join('');
+  const transferLogHtml =
+    state.transferLog.length === 0
+      ? '<div class="muted">No completed transfers yet.</div>'
+      : `<table class="grid rumour-table latest-transfers"><thead><tr><th>PLAYER</th><th>MOVE</th><th class="num">FEE</th></tr></thead><tbody>${transferLogRows}</tbody></table>`;
 
   const sortArrow = (key: TargetSort): string => (ui.filter.sort === key ? (ui.filter.dir === 'asc' ? ' ▲' : ' ▼') : '');
   const roleOptions: (Pos | 'ALL')[] = ['ALL', 'GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW'];
@@ -903,45 +974,51 @@ function transfersHtml(): string {
     <div class="col" style="flex:2;min-width:520px">
       <div class="panel">
         <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — BUDGET ${money(state.budget)} — SQUAD ${club.squad.length}</h2>
-        <div class="muted">${open ? 'BID pays the asking price. MAKE OFFER opens a fee slider — clubs may accept, counter, reject, or BLACKLIST you after a lowball. Every signing pays the fee plus the player\'s salary out of your budget.' : 'The window is shut. No deals can be done until next season.'}</div>
+        <div class="muted">${open ? 'PAY TRANSFER FEE pays the Transfer fee shown. MAKE AN OFFER opens a fee slider — clubs may accept, counter, reject, or BLACKLIST you after a lowball. Every signing pays the fee plus the player\'s salary out of your budget.' : 'The window is shut. No deals can be done until next season.'}</div>
       </div>
       <div class="panel">
         <h2>BIDS FOR YOUR PLAYERS</h2>
         ${offersHtml}
       </div>
       <div class="panel">
-        <h2>WANTED LIST</h2>
+        <h2>WANTED LIST — SHOWING ${rows.length} OF ${total} PLAYERS</h2>
         <div class="row filter-row">
           <label>ROLE <select data-change="f-pos">${roleOptions
             .map((v) => `<option value="${v}" ${ui.filter.pos === v ? 'selected' : ''}>${v}</option>`)
             .join('')}</select></label>
-          <label>TYPE <select data-change="f-mode">${(['ALL', 'BUY', 'FREE'] as TargetMode[])
+          <label>MARKET <select data-change="f-mode">${(['ALL', 'BUY', 'FREE'] as TargetMode[])
             .map(
               (v) =>
-                `<option value="${v}" ${ui.filter.mode === v ? 'selected' : ''}>${v === 'BUY' ? 'PERMANENT' : v === 'FREE' ? 'FREE AGENTS' : 'ALL'}</option>`,
+                `<option value="${v}" ${ui.filter.mode === v ? 'selected' : ''}>${v === 'BUY' ? 'CLUB PLAYERS' : v === 'FREE' ? 'FREE AGENTS' : 'ALL'}</option>`,
             )
             .join('')}</select></label>
           <label>MAX VALUE £k <input type="number" data-change="f-max" value="${ui.filter.maxFee ?? ''}" min="0" step="50"></label>
           <button class="${ui.filter.hideOverBudget ? 'active' : ''}" data-action="toggle-funds" title="Hide players valued above your ${money(state.budget)} budget">FUNDS AVAILABLE</button>
-          <button class="${ui.filter.tacticOnly ? 'active' : ''}" data-action="toggle-tactic" title="Only show roles that exist in your ${state.formation} formation">${ui.filter.tacticOnly ? 'FORMATION FIT' : 'MY TACTIC ONLY'}</button>
-          <button data-action="clear-filters" title="Reset role, type, max value, budget, tactic filter and sorting">CLEAR FILTERS</button>
+          <button class="${ui.filter.tacticOnly ? 'active' : ''}" data-action="toggle-tactic" title="Only show roles that exist in your ${state.formation} formation">FORMATION FIT</button>
+          <button data-action="clear-filters" title="Reset role, market, max value, budget, tactic filter and sorting">CLEAR FILTERS</button>
         </div>
-        <div class="muted small" style="margin-bottom:4px"><span class="badge-listed">LISTED</span> = transfer-listed by their club. SALARY is deducted from your budget alongside the fee. <span class="blocked-label">RED</span> = club has blacklisted you for the season. <span class="badge-refuses">REFUSES</span> = will not join a relegation battle.</div>
+        <div class="muted small" style="margin-bottom:4px">STATUS mirrors the Rival Transfers panel. <span class="badge-listed">LISTED</span> = transfer-listed by their club. SALARY is deducted from your budget alongside the fee. <span class="badge-refuses">BLACKLISTED</span> = club has blacklisted you for the season.${open ? ' <span class="badge-refuses">REFUSES</span> = will not join a relegation battle. <span class="badge-locked">LOCKED</span> = already moved this window.' : ''}</div>
         <table class="grid"><thead><tr>
           <th>NAME</th><th>POS</th><th class="num">AGE</th>
           <th class="num sortable" data-action="sort:ovr" title="Sort by OVR">OVR${sortArrow('ovr')}</th>
           <th>CLUB</th>
-          <th class="num sortable" data-action="sort:value" title="Sort by value">VALUE${sortArrow('value')}</th>
+          <th class="num sortable" data-action="sort:value" title="Sort by transfer fee">TRANSFER FEE${sortArrow('value')}</th>
           <th class="num">SALARY</th>
+          <th>STATUS</th>
           <th>ACTION</th>
-        </tr></thead><tbody>${targetRows || '<tr><td colspan="8" class="muted">No players match those filters.</td></tr>'}</tbody></table>
+        </tr></thead><tbody>${targetRows || '<tr><td colspan="9" class="muted">No players match those filters.</td></tr>'}</tbody></table>
       </div>
     </div>
     <div class="col" style="min-width:320px;max-width:460px">
       <div class="panel">
         <h2>RIVAL TRANSFERS / RUMOURS</h2>
-        <div class="muted small" style="margin-bottom:4px">Relegation rivals circling the same targets. VIEW jumps to the player; BID gazumps them at the asking price.</div>
+        <div class="muted small" style="margin-bottom:4px">Relegation rivals circling the same targets. VIEW jumps to the player; PAY TRANSFER FEE gazumps them at the asking price. Rival offers only appear while the window is open.</div>
         ${rumourHtml}
+      </div>
+      <div class="panel">
+        <h2>LATEST TRANSFERS</h2>
+        <div class="muted small" style="margin-bottom:4px">Append-only ledger of completed moves. Moved players are locked for the rest of the window — joined in last transfer window, won't move again.</div>
+        ${transferLogHtml}
       </div>
     </div>
   </div>`;
@@ -1860,7 +1937,10 @@ function acceptSuggestion(arg: string): void {
   });
   ui.selSlot = null;
   ui.benchSel = null;
-  ui.assistLog = [...ui.assistLog.filter((e) => e.key !== s.key), { key: s.key, text: s.text, status: 'ACCEPTED' }];
+  ui.assistLog = [
+    ...ui.assistLog.filter((e) => e.key !== s.key),
+    { key: s.key, text: s.text, status: 'ACCEPTED', slot: s.slot, outId: s.outId, inId: s.inId },
+  ];
   persist();
   render();
 }
@@ -1873,7 +1953,10 @@ function rejectSuggestion(arg: string): void {
   const current = assistantSwaps(club, state.startingXI, state.formation);
   const s = current.find((x) => x.slot === pick.slot && x.inId === pick.inId) ?? null;
   if (!s) return;
-  ui.assistLog = [...ui.assistLog.filter((e) => e.key !== s.key), { key: s.key, text: s.text, status: 'REJECTED' }];
+  ui.assistLog = [
+    ...ui.assistLog.filter((e) => e.key !== s.key),
+    { key: s.key, text: s.text, status: 'REJECTED', slot: s.slot, outId: s.outId, inId: s.inId },
+  ];
   render();
 }
 

@@ -5,7 +5,7 @@ import { generateFixtures } from './league';
 import { generateFreeAgents, generateTeams, refreshArrow, POS_ORDER } from './generator';
 import { autoStartingXI, createLiveMatch, resolveXI, simMinute, simToEnd } from './matchSim';
 import { rollDrama } from './drama';
-import { avgOvr, rollIncomingOffers, triggerDeadlineDay } from './transfers';
+import { avgOvr, rollAiTransfers, rollIncomingOffers, triggerDeadlineDay } from './transfers';
 import { applyWeeklyTraining, emptyTraining } from './training';
 import type {
   CityMood,
@@ -23,7 +23,7 @@ import type {
 export const TOTAL_MATCHDAYS = 38;
 export const FIRST_MATCHDAY = 18;
 /** Bumped whenever the save schema changes; older saves are discarded. */
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 8;
 
 /** Specialist doctor fee in £k, paid from the transfer budget. */
 export const DOCTOR_COST = 150;
@@ -146,6 +146,7 @@ export function createGame(seed: number): SaveState {
     deadlineSpecials: [],
     history: [],
     blockedClubs: [],
+    transferLog: [],
   };
   state.log.unshift({
     date: formatDate(state.date),
@@ -396,7 +397,10 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
       state.deadlineDone = true;
     } else {
       state.date = next;
-      if (isWindowOpen(state)) rollIncomingOffers(state, rng);
+      if (isWindowOpen(state)) {
+        rollIncomingOffers(state, rng);
+        rollAiTransfers(state, rng);
+      }
     }
   }
 
@@ -515,6 +519,7 @@ export function loadGame(): SaveState | null {
     // Old saves (v2 and earlier carries loan fields / old mood bands) are dropped cleanly.
     if (!Array.isArray(parsed.startingXI) || parsed.startingXI.length !== 11) return null;
     if (!Array.isArray(parsed.blockedClubs)) return null;
+    if (!Array.isArray(parsed.transferLog)) return null;
     if (!parsed.ledger || typeof parsed.startBudget !== 'number') return null;
     if (!positionsValid(parsed)) return null;
     return parsed;
