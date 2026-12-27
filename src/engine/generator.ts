@@ -1,0 +1,431 @@
+import { RNG } from './rng';
+import type { AttrKey, Attrs, CityMood, FormArrow, Formation, Mentality, Player, Pos, PosLine, Team, Tier, Traits } from './types';
+
+export const POS_ORDER: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW'];
+
+/** Which line a specific role belongs to. */
+export const POS_LINE: Record<Pos, PosLine> = {
+  GK: 'GK',
+  LB: 'DEF',
+  CB: 'DEF',
+  RB: 'DEF',
+  LM: 'MID',
+  CM: 'MID',
+  RM: 'MID',
+  LW: 'ATT',
+  ST: 'ATT',
+  RW: 'ATT',
+};
+
+export function lineOf(pos: Pos): PosLine {
+  return POS_LINE[pos];
+}
+
+export const POS_LABEL: Record<PosLine, string> = { GK: 'GOALKEEPER', DEF: 'DEFENCE', MID: 'MIDFIELD', ATT: 'ATTACK' };
+
+/** Outfield training/attribute keys shown to non-goalkeepers. */
+export const OUTFIELD_ATTR_KEYS: AttrKey[] = ['pace', 'shooting', 'passing', 'defending', 'stamina', 'penalties'];
+/** Goalkeeper-specific keys: reflexes, handling, positioning plus distribution and penalties. */
+export const GK_ATTR_KEYS: AttrKey[] = ['reflexes', 'handling', 'positioning', 'passing', 'penalties'];
+/** Every attribute stored on a player (outfield + goalkeeper). */
+export const ATTR_KEYS: AttrKey[] = [...OUTFIELD_ATTR_KEYS, 'reflexes', 'handling', 'positioning'];
+
+const ATTR_WEIGHTS: Record<PosLine, Attrs> = {
+  GK: { pace: 0.02, shooting: 0.01, passing: 0.1, defending: 0.05, stamina: 0.05, penalties: 0.07, reflexes: 0.35, handling: 0.25, positioning: 0.1 },
+  DEF: { pace: 0.16, shooting: 0.05, passing: 0.12, defending: 0.47, stamina: 0.15, penalties: 0.05, reflexes: 0, handling: 0, positioning: 0 },
+  MID: { pace: 0.14, shooting: 0.12, passing: 0.32, defending: 0.14, stamina: 0.23, penalties: 0.05, reflexes: 0, handling: 0, positioning: 0 },
+  ATT: { pace: 0.22, shooting: 0.38, passing: 0.13, defending: 0.03, stamina: 0.14, penalties: 0.1, reflexes: 0, handling: 0, positioning: 0 },
+};
+
+const ATTR_BIAS: Record<PosLine, Attrs> = {
+  GK: { pace: -14, shooting: -26, passing: -4, defending: 10, stamina: -6, penalties: -14, reflexes: 8, handling: 4, positioning: 4 },
+  DEF: { pace: 0, shooting: -12, passing: -5, defending: 8, stamina: 2, penalties: -2, reflexes: -30, handling: -30, positioning: -30 },
+  MID: { pace: 0, shooting: -2, passing: 6, defending: -3, stamina: 5, penalties: 0, reflexes: -30, handling: -30, positioning: -30 },
+  ATT: { pace: 4, shooting: 8, passing: -3, defending: -15, stamina: 0, penalties: 4, reflexes: -30, handling: -30, positioning: -30 },
+};
+
+/** Small role-specific nudge on top of the line bias. */
+const ROLE_BIAS: Partial<Record<Pos, Partial<Attrs>>> = {
+  LB: { defending: 3, pace: 2, passing: -3 },
+  RB: { defending: 3, pace: 2, passing: -3 },
+  CB: { defending: 5, passing: -6, pace: -3 },
+  LM: { pace: 4, passing: 2 },
+  RM: { pace: 4, passing: 2 },
+  CM: { passing: 4, defending: 2 },
+  LW: { pace: 5, shooting: 2 },
+  RW: { pace: 5, shooting: 2 },
+  ST: { shooting: 6, defending: -3 },
+};
+
+const FIRST = [
+  'Danny', 'Gary', 'Kevin', 'Trevor', 'Neil', 'Craig', 'Stuart', 'Alan', 'Micky', 'Tosh',
+  'Paulo', 'Diego', 'Yuri', 'Ole', 'Jan', 'Sven', 'Marco', 'Ivan', 'Dmitri', 'Pierre',
+  'Rob', 'Shaun', 'Deano', 'Baz', 'Wes', 'Kev', 'Nobby', 'Ginge', 'Sid', 'Colin',
+  'Barry', 'Terry', 'Graham', 'Lee', 'Warren', 'Jody', 'Karl', 'Dwayne', 'Vince', 'Igor',
+];
+const LAST = [
+  'Fletcher', 'Hollins', 'Baxter', 'Marlow', 'Cromwell', 'Dunbar', 'Eastwood', 'Fairclough', 'Grimshaw', 'Haversham',
+  'Ingram', 'Jarvis', 'Kettle', 'Lomax', 'Mercer', 'Newbold', 'Oakes', 'Prentice', 'Quill', 'Renshaw',
+  'Sharpe', 'Tilbrook', 'Upton', 'Vane', 'Wexley', 'Yardley', 'Zola', 'Ashby', 'Bramley', 'Cobb',
+  'Dexter', 'Ellery', 'Fenwick', 'Goddard', 'Hobbs', 'Ives', 'Jupp', 'Kemp', 'Lacey', 'Mott',
+  'Naylor', 'Odell', 'Pym', 'Quigley', 'Rudge', 'Sowerby', 'Tremayne', 'Vickers', 'Wint', 'Yates',
+];
+
+interface ClubSeed {
+  name: string;
+  short: string;
+  tier: Tier;
+  shirt: string;
+  trim: string;
+  avg: number;
+}
+
+function clubSeeds(rng: RNG): ClubSeed[] {
+  const mk = (name: string, short: string, tier: Tier, shirt: string, trim: string, avg: number): ClubSeed => ({ name, short, tier, shirt, trim, avg });
+  return [
+    mk('Northgate United', 'NGU', 'CONTENDER', '#c00000', '#ffffff', rng.int(82, 84)),
+    mk('Kingsbridge City', 'KBC', 'CONTENDER', '#000080', '#ffff00', rng.int(80, 83)),
+    mk('Thornbury Rovers', 'THR', 'CONTENDER', '#ffffff', '#000080', rng.int(79, 82)),
+    mk('Silverpark Athletic', 'SPA', 'CONTENDER', '#800080', '#ffffff', rng.int(78, 81)),
+    mk('Ashford Town', 'ASH', 'MID', '#c00000', '#ffffff', rng.int(74, 76)),
+    mk('Brackley Wanderers', 'BRW', 'MID', '#008000', '#ffffff', rng.int(72, 76)),
+    mk('Carrow Hill', 'CAH', 'MID', '#ff8000', '#000000', rng.int(71, 75)),
+    mk('Dunmore Albion', 'DNA', 'MID', '#000080', '#ffffff', rng.int(72, 75)),
+    mk('Eastvale United', 'EVU', 'MID', '#008080', '#ffffff', rng.int(70, 74)),
+    mk('Fairhaven FC', 'FHV', 'MID', '#800080', '#ffff00', rng.int(71, 74)),
+    mk('Galeford Town', 'GAT', 'MID', '#c000c0', '#ffffff', rng.int(70, 74)),
+    mk('Harrowfield', 'HRF', 'MID', '#404040', '#ffff00', rng.int(70, 73)),
+    mk('Ingleby Athletic', 'INA', 'MID', '#804000', '#ffffff', rng.int(70, 73)),
+    mk('Jarrow Rovers', 'JAR', 'MID', '#004080', '#ffffff', rng.int(70, 72)),
+    mk('Kestrel Park', 'KSP', 'SCRAPPER', '#808000', '#ffffff', rng.int(65, 68)),
+    mk('Larkhill City', 'LKC', 'SCRAPPER', '#a05000', '#ffffff', rng.int(64, 67)),
+    mk('Moorland United', 'MRU', 'SCRAPPER', '#606060', '#ffffff', rng.int(64, 66)),
+    mk('Netherby Town', 'NEB', 'SCRAPPER', '#604080', '#ffffff', rng.int(64, 66)),
+    mk('Port Hallam', 'POH', 'SCRAPPER', '#806040', '#ffffff', rng.int(63, 65)),
+    mk('Redmarsh Town', 'RMT', 'SCRAPPER', '#802020', '#ffffff', rng.int(63, 65)),
+  ];
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function calcOvr(pos: Pos, attrs: Attrs): number {
+  const w = ATTR_WEIGHTS[lineOf(pos)];
+  let sum = 0;
+  for (const k of ATTR_KEYS) sum += attrs[k] * w[k];
+  return Math.round(clamp(sum, 30, 99));
+}
+
+function buildAttrs(pos: Pos, ovr: number, rng: RNG): Attrs {
+  const bias = ATTR_BIAS[lineOf(pos)];
+  const extra = ROLE_BIAS[pos] ?? {};
+  const out = {} as Attrs;
+  for (const k of ATTR_KEYS) out[k] = clamp(ovr + bias[k] + (extra[k] ?? 0) + rng.int(-7, 7), 20, 99);
+  return out;
+}
+
+/** Builds a consistent attribute set whose weighted average equals the target OVR. */
+export function attrsFromOvr(pos: Pos, ovr: number, rng: RNG): Attrs {
+  const a = buildAttrs(pos, ovr, rng);
+  const weights = ATTR_WEIGHTS[lineOf(pos)];
+  const weightedKeys = ATTR_KEYS.filter((k) => weights[k] > 0);
+  for (let i = 0; i < 4; i++) {
+    const diff = ovr - calcOvr(pos, a);
+    if (diff === 0) break;
+    for (const k of weightedKeys) a[k] = clamp(a[k] + diff, 20, 99);
+  }
+  return a;
+}
+
+export function calcValue(ovr: number, age: number): number {
+  const ageFactor = age <= 22 ? 1.5 : age <= 26 ? 1.3 : age <= 29 ? 1.05 : age <= 32 ? 0.7 : 0.35;
+  const base = Math.pow(Math.max(1, ovr - 40), 2.05) * 0.9 * ageFactor;
+  return Math.max(50, Math.round(base / 10) * 10);
+}
+
+export function calcWage(value: number): number {
+  return Math.max(400, Math.round(value / 320 / 50) * 50);
+}
+
+export function arrowFor(rating: number, morale: number, noise: number): FormArrow {
+  const score = (rating - 6.2) * 3 + (morale - 50) / 12 + noise;
+  if (score > 3) return '↑';
+  if (score > 1) return '↗';
+  if (score > -1) return '→';
+  if (score > -2.5) return '↘';
+  return '↓';
+}
+
+export function refreshArrow(p: Player, rng: RNG): void {
+  const rating = p.ratingCount > 0 ? p.ratingSum / p.ratingCount : 6.4;
+  p.formArrow = arrowFor(rating, p.morale, rng.range(-0.6, 0.6));
+}
+
+export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number): Player {
+  const first = rng.pick(FIRST);
+  const last = rng.pick(LAST);
+  const age = lineOf(pos) === 'GK' ? rng.int(22, 36) : rng.int(18, 35);
+  const o = clamp(ovr, 40, 95);
+  const attrs = attrsFromOvr(pos, o, rng);
+  const value = calcValue(o, age);
+  const traits: Traits = { ambition: rng.int(25, 90), loyalty: rng.int(20, 90), nerves: rng.int(25, 95) };
+  return {
+    id,
+    name: `${first} ${last}`,
+    pos,
+    age,
+    ovr: calcOvr(pos, attrs),
+    attrs,
+    fitness: rng.int(80, 100),
+    morale: rng.int(45, 70),
+    formArrow: '→',
+    value,
+    wage: calcWage(value),
+    injuredWeeks: 0,
+    suspendedMatches: 0,
+    yellows: 0,
+    traits,
+    apps: 0,
+    goals: 0,
+    assists: 0,
+    ratingSum: 0,
+    ratingCount: 0,
+    lastRating: 6.4,
+    listed: false,
+    transferable: false,
+    freeAgent: false,
+  };
+}
+
+/** 23-man squad: three keepers, eight defenders, eight midfielders, four forwards. */
+const SQUAD_PLAN: Record<Pos, number[]> = {
+  GK: [0, -9, -14],
+  LB: [0, -5],
+  CB: [2, 0, -3, -7],
+  RB: [0, -6],
+  LM: [0, -5],
+  CM: [2, 0, -2, -5],
+  RM: [0, -5],
+  LW: [1],
+  ST: [4, -2],
+  RW: [-1],
+};
+
+function buildSquad(rng: RNG, teamIndex: number, seed: ClubSeed): Player[] {
+  const squad: Player[] = [];
+  const base = seed.avg + 4;
+  let n = 0;
+  for (const pos of POS_ORDER) {
+    const offsets = SQUAD_PLAN[pos];
+    for (let i = 0; i < offsets.length; i++) {
+      squad.push(makePlayer(rng, `p${teamIndex}_${n++}`, pos, base + offsets[i] + rng.int(-2, 2)));
+    }
+  }
+  // Scrappers get realistic flaws before the squad average is normalised.
+  if (seed.tier === 'SCRAPPER') applyScrapperFlaws(squad, rng);
+  // Correction pass: force the squad average onto the tier target.
+  const avg = squad.reduce((s, p) => s + p.ovr, 0) / squad.length;
+  const delta = Math.round(seed.avg - avg);
+  if (delta !== 0) {
+    for (const p of squad) {
+      p.ovr = clamp(p.ovr + delta, 42, 96);
+      p.attrs = attrsFromOvr(p.pos, p.ovr, rng);
+      p.value = calcValue(p.ovr, p.age);
+      p.wage = calcWage(p.value);
+    }
+  }
+  return squad;
+}
+
+function applyScrapperFlaws(squad: Player[], rng: RNG): void {
+  const atts = squad.filter((p) => p.pos === 'ST').sort((a, b) => b.ovr - a.ovr);
+  if (atts.length > 0) {
+    // Ageing striker on big money: still knows where the net is, legs have gone.
+    const striker = atts[0];
+    striker.age = rng.int(33, 36);
+    striker.attrs.pace = clamp(striker.attrs.pace - 16, 20, 99);
+    striker.attrs.stamina = clamp(striker.attrs.stamina - 10, 20, 99);
+    striker.ovr = calcOvr('ST', striker.attrs);
+    striker.value = calcValue(striker.ovr, striker.age);
+    striker.wage = calcWage(striker.value);
+  }
+  const rbs = squad.filter((p) => p.pos === 'RB').sort((a, b) => b.ovr - a.ovr);
+  if (rbs.length >= 2) {
+    // Weak right-back: the backup right-back is the hole in the back four.
+    const rb = rbs[1];
+    rb.ovr = clamp(rb.ovr - 8, 40, 96);
+    rb.attrs = attrsFromOvr('RB', rb.ovr, rng);
+    rb.value = calcValue(rb.ovr, rb.age);
+    rb.wage = calcWage(rb.value);
+  }
+  const cms = squad.filter((p) => p.pos === 'CM').sort((a, b) => a.ovr - b.ovr);
+  if (cms.length >= 2) {
+    // Thin bench: the second-choice central midfielder is a youth-team stopgap.
+    const kid = cms[1];
+    kid.age = rng.int(17, 19);
+    kid.ovr = clamp(kid.ovr - 12, 38, 96);
+    kid.attrs = attrsFromOvr('CM', kid.ovr, rng);
+    kid.value = calcValue(kid.ovr, kid.age);
+    kid.wage = calcWage(kid.value);
+  }
+}
+
+function flagListings(squad: Player[], rng: RNG): void {
+  const avg = squad.reduce((s, p) => s + p.ovr, 0) / squad.length;
+  for (const p of squad) {
+    p.listed = (p.ovr <= avg - 5 && rng.chance(0.4)) || (p.age >= 33 && rng.chance(0.35));
+  }
+}
+
+function pickTactics(rng: RNG, tier: Tier): { formation: Formation; mentality: Mentality } {
+  if (tier === 'CONTENDER') {
+    return { formation: rng.pick<Formation>(['4-3-3', '4-4-2']), mentality: rng.pick<Mentality>(['ATTACK', 'ATTACK', 'BALANCED']) };
+  }
+  if (tier === 'MID') {
+    return { formation: rng.pick<Formation>(['4-4-2', '4-5-1', '4-3-3']), mentality: rng.pick<Mentality>(['BALANCED', 'BALANCED', 'ATTACK']) };
+  }
+  return { formation: rng.pick<Formation>(['4-4-2', '4-5-1', '5-3-2']), mentality: rng.pick<Mentality>(['DEFEND', 'BALANCED']) };
+}
+
+export function generateTeams(rng: RNG): Team[] {
+  const seeds = clubSeeds(rng);
+  const teams: Team[] = [];
+  for (let i = 0; i < seeds.length; i++) {
+    const s = seeds[i];
+    const squad = buildSquad(rng, i, s);
+    flagListings(squad, rng);
+    const tactics = pickTactics(rng, s.tier);
+    const budget = s.tier === 'CONTENDER' ? rng.int(8000, 15000) : s.tier === 'MID' ? rng.int(3500, 6500) : rng.int(1200, 2600);
+    teams.push({
+      id: `t${i}`,
+      name: s.name,
+      short: s.short,
+      tier: s.tier,
+      shirt: s.shirt,
+      trim: s.trim,
+      formation: tactics.formation,
+      mentality: tactics.mentality,
+      squad,
+      budget,
+    });
+  }
+  return teams;
+}
+
+export function generateFreeAgents(rng: RNG): Player[] {
+  const out: Player[] = [];
+  const pool: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW', 'CB', 'CM', 'ST', 'LB', 'RM'];
+  for (let i = 0; i < 12; i++) {
+    const pos = rng.pick<Pos>(pool);
+    const field = rng.chance(0.55);
+    const age = field ? rng.int(19, 25) : rng.int(30, 36);
+    const ovr = field ? rng.int(60, 72) : rng.int(63, 74);
+    const p = makePlayer(rng, `fa_${i}`, pos, ovr);
+    p.age = age;
+    p.value = Math.round(calcValue(p.ovr, p.age) * (field ? 0.9 : 0.6));
+    p.wage = calcWage(p.value);
+    p.freeAgent = true;
+    p.morale = 60;
+    out.push(p);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- president
+
+export interface BriefingInput {
+  clubName: string;
+  position: number;
+  points: number;
+  /** Points behind 17th place. Positive = already safe. */
+  fromSafety: number;
+  budget: number;
+  mood: CityMood;
+  trust: number;
+  matchesLeft: number;
+}
+
+export interface Briefing {
+  greeting: string;
+  paragraphs: string[];
+  sackedManager: string;
+  oddsPct: number;
+}
+
+const SACKED_REASONS = [
+  'He lost the dressing room after banning the tea lady from the training ground.',
+  'He insisted on a back three. We do not have three defenders.',
+  'He was caught eating the chairman\u2019s packed lunch on the team coach.',
+  'He gave a team talk so long that four players missed the coach.',
+  'He told the local paper the squad was \u201cfundamentally useless\u201d. He was right, but still.',
+  'He spent the summer budget on a goalkeeper who cannot catch.',
+  'He changed formation at half-time by shouting louder.',
+  'His final act was to sub off the only player who could kick the ball.',
+  'He lost nine in a row and blamed the weather.',
+  'He put a centre-half up front and a striker at centre-half. On purpose.',
+];
+
+const MOOD_QUOTES: Record<CityMood, string> = {
+  CALM: 'The city is calm, which in this town just means nobody has found the pitchforks yet.',
+  RESTLESS: 'The city is restless. The pub landlords have stopped asking how we got on.',
+  TENSE: 'The city is tense. The local phone-in has been extended by an hour.',
+  HOSTILE: 'The city is hostile. Somebody painted a very rude word on the main stand.',
+  BOILING: 'The city is boiling. There is a bonfire in the car park and it is not Guy Fawkes.',
+};
+
+const TRUST_QUOTES = [
+  'The board still trusts you. For now.',
+  'The board is watching. We are not a patient bunch.',
+  'The board is one bad month from ringing your number.',
+  'The board has already drafted the statement.',
+  'The board is not on speaking terms with the manager anymore.',
+];
+
+function trustBand(trust: number): number {
+  if (trust >= 70) return 0;
+  if (trust >= 50) return 1;
+  if (trust >= 30) return 2;
+  if (trust >= 15) return 3;
+  return 4;
+}
+
+/** Survival odds as a whole percentage, 5-90. */
+export function survivalOdds(fromSafety: number, trust: number, matchesLeft: number): number {
+  const base = 40 + fromSafety * 5 + (trust - 50) * 0.15 + (matchesLeft - 21) * 0.4;
+  return Math.round(clamp(base, 5, 90));
+}
+
+function oddsLine(pct: number): string {
+  if (pct < 20) return 'The bookmakers have already printed the relegation commemorative mugs.';
+  if (pct < 40) return 'The bookies make us outsiders. The bookies also thought we would lose at Wembley in \u201987.';
+  if (pct < 60) return 'The bookies are lukewarm. In this city that passes for a parade.';
+  if (pct < 80) return 'The bookies fancy us. The bookies have clearly never met our right-back.';
+  return 'The bookies make us favourites. Do not tell the players.';
+}
+
+/** Dry, seeded note from the fictional club president. */
+export function presidentBriefing(rng: RNG, input: BriefingInput): Briefing {
+  const sackedManager = `${rng.pick(FIRST)} ${rng.pick(LAST)}`;
+  const oddsPct = survivalOdds(input.fromSafety, input.trust, input.matchesLeft);
+  const greeting = `Dear Candidate,`;
+  const paragraphs: string[] = [];
+  paragraphs.push(
+    `Thank you for taking my call. Not many managers answer the phone after dark, and fewer still with ${input.matchesLeft} matches of the season left.`,
+  );
+  paragraphs.push(
+    `You inherit ${input.clubName} in ${input.position}${input.position === 1 ? 'st' : input.position === 2 ? 'nd' : input.position === 3 ? 'rd' : 'th'} ` +
+      `on ${input.points} points. ${input.fromSafety >= 0 ? `${input.fromSafety} point${input.fromSafety === 1 ? '' : 's'} clear of the drop.` : `${Math.abs(input.fromSafety)} point${input.fromSafety === -1 ? '' : 's'} from safety.`}`,
+  );
+  paragraphs.push(
+    `We dismissed ${sackedManager} this morning. ${rng.pick(SACKED_REASONS)} The paperwork took longer than the decision.`,
+  );
+  paragraphs.push(
+    `${MOOD_QUOTES[input.mood]} ${TRUST_QUOTES[trustBand(input.trust)]}`,
+  );
+  paragraphs.push(`I have made \u00a3${input.budget.toLocaleString('en-GB')}k available. Spend it like it is your own money, which, by the end of May, it will effectively be.`);
+  paragraphs.push(`${oddsLine(oddsPct)} Our survival odds: ${oddsPct}%.`);
+  paragraphs.push('We expect eleven men who run. Or at least eleven men who sweat convincingly. Sign below.');
+  return { greeting, paragraphs, sackedManager, oddsPct };
+}
+

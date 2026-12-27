@@ -1,0 +1,77 @@
+# RCL98 — Technical & Design Specification
+
+## 1. Concept & Hook
+- **Title:** RCL98 (a retro, non-commercial parody tribute to classic relegation-battle football management).
+- **Premise:** You are an unemployed manager hired in **December (Matchday 18 of 38)** to save a struggling club from relegation. You have **one transfer window (January)** and **6 months (21 matchdays)** to finish above the drop zone (18th–20th relegated in a 20-team league).
+- **Design Philosophy:** 1% the complexity of Football Manager, 100% the fun. Fast decisions, real consequences, zero bloated menus.
+
+## 2. Visual Aesthetic (Windows 98)
+- **Single maximized Win98 application window** (no overlapping draggable desktop windows).
+- **Palette:**
+  - Desktop/outer frame: `#008080` (classic teal)
+  - Window surface: `#C0C0C0` (battleship gray)
+  - Active title bar: `#000080` with `#FFFFFF` bold text
+  - Bevels: 2px outset (`#FFFFFF` top/left, `#808080`/`#000000` bottom/right) for buttons/panels; 2px inset for data tables, inputs, and cam feeds.
+  - Fonts: `Tahoma, "MS Sans Serif", Arial, sans-serif` (UI) and `"Courier New", monospace` (tabular numbers, scores, clocks).
+- **Chrome:**
+  - **Top Bar:** `RCL98 - [Club Name]`, run **Seed**, `Mute` toggle, `New Run` button.
+  - **Tabs:** `Overview`, `Squad & Tactics`, `League`, `Transfers`, `Training`.
+  - **Fixed Status Bar (Bottom):** Current Date | Matchday | Points to Safety (e.g. `-4 PTS`) | Transfer Budget | City Mood (`CALM` → `BOILING`) | Board Trust (`0–100%`).
+  - **Modals:** Classic Win98 dialog boxes with yellow `!` / red `X` icons for Dressing Room Drama, Deadline Day bids, Sacking, and End-of-Season Verdict.
+
+## 3. File Structure
+- `vite.config.ts` (`base: './'`)
+- `.github/workflows/deploy.yml` (GitHub Pages deploy on push to `main` and `workflow_dispatch`, Node 22, `npm ci`, `npm run build`, `upload-pages-artifact@v3`, `deploy-pages@v4`)
+- `src/engine/types.ts` — All types (Team, Player, Match, League, Transfer, Event, Training, SaveState).
+- `src/engine/rng.ts` — Seeded PRNG (mulberry32) so every run is deterministic from its Seed.
+- `src/engine/generator.ts` — Generates 20 fictional tiered teams:
+  - Title Contenders (4 teams): 78–84 avg OVR
+  - Mid-Table (10 teams): 70–76 avg OVR
+  - Relegation Scrappers (6 teams): 62–69 avg OVR (player takes over one of the bottom 3 clubs in December with realistic flaws—e.g. aged striker, weak RB, thin bench).
+  - Players have: `id`, `name`, `pos` (`GK|DEF|MID|ATT`), `age`, `ovr`, `attrs` (`pace`, `shooting`, `passing`, `defending`, `stamina`, `penalties`), `fitness` (0–100), `morale` (0–100), `formArrow` (`↑`, `↗`, `→`, `↘`, `↓`), `value`, `wage`, `injuredWeeks`, `suspendedMatches`, and hidden traits (`ambition`, `loyalty`, `nerves`).
+- `src/engine/league.ts` — Full 38-matchday double round-robin fixture generator (simulate Matchdays 1–17 at run creation so the December table is already realistic), table sorter (Pts → GD → GF), and live "Around the Grounds" scoring.
+- `src/engine/matchSim.ts` — Shared realistic simulation engine used for ALL 10 matches every matchday:
+  - Computes team attack/midfield/defense strengths from XI `ovr` + `formArrow` modifiers + `fitness` fatigue + `formation` matchup bonuses + `mentality` (`DEFEND`, `BALANCED`, `ATTACK`) + home advantage + `City Mood` penalty on low-`nerves` players.
+  - Generates minute-by-minute events (chances, shots, goals, yellow/red cards, injuries, saves, penalties).
+  - Supports **Instant Sim** (headless, auto-subbing exhausted/injured players) and **Interactive Watch Match** (tick-based 90-minute stream at `1x / 3x / Instant` speed with pause and mentality switch; manual subs disabled).
+- `src/engine/transfers.ts` — Active **January Transfer Window only (Jan 1 – Jan 31)**:
+  - Browse/filter realistic targets from other clubs and free agents by specific role (`ALL`, `GK`, `LB`, `CB`, `RB`, `LM`, `CM`, `RM`, `LW`, `ST`, `RW`), with sortable `OVR` / `Value` columns.
+  - One-click permanent Bid / Sign (free agents) with immediate clear feedback (Accept / Reject / Counter). No loans.
+  - AI clubs occasionally submit bids for your players; rejecting bids may upset high-`ambition` players (probabilistic, never guaranteed).
+  - **Deadline Day (Jan 31):** Trigger 1–2 urgent surprise offers (incoming bid for a starter or a cut-wage veteran offering himself).
+- `src/engine/training.ts` — Weekly 2-click training:
+  - 1 Team Focus (`Stamina`, `Set Pieces`, `Pressing`, `Finishing`).
+  - 1 Individual Focus (pick 1 player + 1 attribute, e.g., GK `penalties` or young DEF `defending`).
+  - Small cumulative progress bars yielding `+1` to `+2` attribute gains over weeks, plus minor injury risk if pushing low-fitness players.
+- `src/engine/drama.ts` — Probabilistic dressing-room & city events (~1 every 2–3 weeks):
+  - Examples: player demanding minutes, locker-room clash, bad training injury, press panic, rejected-transfer sulking, captain rallying the squad.
+  - Each event has 2–3 concise choices resolved via player traits (`ambition`, `loyalty`, `nerves`) and affecting `morale`, `boardTrust`, and `cityMood`.
+- `src/ui/matchView.ts` — The 3-panel **Match Overview** screen:
+  - **Left: Supporters Cam** (recessed CCTV frame with a packed terrace of retro SVG silhouettes, scarves, flags, banners, torches + caption). Reacts to the combination of City Mood and live scoreline: healthy moods (`CALM`/`RESTLESS`) stay hopeful at 0-0, while `HOSTILE`/`BOILING` start angrily and ease down if the team leads.
+  - **Center: Eagle-View Pitch** (flat green rectangle, white lines, moving team dots reflecting possession/attacks, live commentary log, live rival scores ticker, Mentality controls) plus the 2-head commentary booth (routine banter every ~10 game minutes, immediate overrides for goals/reds/injuries/penalties/woodwork with a ~2.2s display hold at 1x).
+  - **Right: Manager Cam** (recessed CCTV frame with expressive retro SVG/pixel-block manager reacting live to scoreline + City Mood).
+- `src/ui/app.ts` & `src/ui/style.css` — Win98 shell, tabs, tables, modals, status bar, `localStorage` autosave.
+- `src/main.ts` — Bootstraps the app.
+
+## 4. Match Overview Cams (5 Escalating Mood States)
+Both cams use crisp, expressive retro inline SVG portraits/scenes inside inset `#000000`-bordered Win98 frames (NO realistic anatomy attempts):
+1. **Supporters – limbs everywhere:** Bouncing packed terrace, scarves up, flags, confetti, `"LIMBS!"` banner (`"LIMBS EVERYWHERE"`).
+2. **Supporters – hopeful and loud:** Clapping/swaying terrace, scarves and flags (`"HOPEFUL AND LOUD"`).
+3. **Supporters – murmurs:** Packed terrace, folded arms, `"SORT IT OUT"` banner (`"MURMURS AND FOLDED ARMS"`).
+4. **Supporters – boos:** Backs turned, `"OUT! OUT!"` banner (`"BOOS ECHOING"`).
+5. **Supporters – torches out:** Flaming torches & pitchforks, flickering orange glow, `"SACK THE BOARD!"` banner (`"TORCHES OUT — SACK THE BOARD!"`).
+- Manager cam tiers: 1 = sunglasses grin (`"PURE MASTERCLASS"`), 2 = nervous clap (`"BLOW THE WHISTLE"`), 3 = sweating (`"OH GOD NO"`), 4 = red-faced (`"WHO TAUGHT YOU TO MARK?"`), 5 = sick on the touchline (`"CALL AN AMBULANCE"`).
+*Supporter tier logic:* blends City Mood with the live scoreline (`CALM`/`RESTLESS` soften one tier, `HOSTILE` raises anger when drawing or trailing, `BOILING` starts at torches and eases down as the team takes a lead). Manager cam still escalates one tier earlier for `HOSTILE`/`BOILING` at home when not winning.
+*City Mood:* `CALM < 20`, `RESTLESS < 45`, `TENSE < 67`, `HOSTILE < 86`, `BOILING ≥ 86`. Being safely above the drop zone (4+ points clear) caps mood at `RESTLESS`, 10+ points clear caps it at `CALM`.
+
+## 5. Tactics, Formations & Progression
+- **Formations:** `4-4-2` (balanced), `4-3-3` (attacking wide, counters weak full-backs), `4-5-1` (crowds midfield, strong defensively), `5-3-2` (compact block, ideal for nicking an away draw at the league leaders).
+- **Mentalities:** `Defend` (low risk, lower attack), `Balanced`, `Attack` (high risk, higher attack).
+- **PES 6 Form Arrows:** Applied before kickoff to every player based on recent rating + morale + RNG.
+- **Win/Lose Conditions:**
+  - **Win:** Finish 17th or higher after Matchday 38 → End-of-Season Verdict modal (points swing, MVP, best signing, worst flop, clutch match).
+  - **Lose (Sacked):** `Board Trust` hits `0%` mid-season OR finish 18th–20th after Matchday 38.
+
+## 6. Verification & Launch
+- Zero external runtime assets.
+- `npm install` and `npm run build` must succeed with zero TypeScript errors.

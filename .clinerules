@@ -1,0 +1,37 @@
+# Reusable Project Rules
+
+## Role & Workflow
+- The user provides finalized specs/architecture. Implement the spec directly—do not re-architect, propose alternatives, or add unrequested features.
+- Keep responses terse: no preamble, no praise, no summaries of unchanged code.
+
+## Plan Mode
+- Maximum 5–7 short bullets: files to create/edit, core change, and verification command.
+- No multi-phase roadmaps, no essays, no "Next steps" lists longer than 3 one-line bullets.
+
+## Scope & Token Discipline
+- On follow-up tasks, touch only what the current request asks for. No opportunistic refactors, renames, or style rewrites.
+- Read only the specific files or functions needed for the task. Never re-read unchanged files in the same task.
+- Keep diffs minimal. If a change unexpectedly spans more than 3 files, stop and ask first.
+- Prefer standard libraries and minimal dependencies. Ask before introducing any new package, framework, or build tool.
+
+## Code Quality & Safety
+- Fail loudly on real errors (no silent swallowing or fake fallbacks).
+- Prefer simple, flat structures over heavy abstractions or unnecessary OOP boilerplate.
+- Never hardcode secrets, tokens, or deployment-specific URLs in source files.
+
+## Verification
+- After code changes, run the project's test/lint/build command once.
+- Report only pass/fail and any failing output—do not paste full passing logs.
+
+## Documentation (`README.md` & `docs/architecture.md`)
+- `README.md`: front page only (summary, live link if any, layout tree, run/test commands, deploy note). No UI micro-copy, CSS details, or changelog trivia.
+- `docs/architecture.md`: schemas, invariants, edge-case rules, and CLI flags. Date-stamp any benchmark/size numbers.
+- Update docs only when behavior, schema, or CLI flags actually change.
+
+# Project Rules — RCL98
+
+- Stack: TypeScript + Vite (strict mode). Pure HTML/CSS/DOM + lightweight inline SVG/Canvas ONLY for the eagle-view pitch radar. Zero external image, audio, or font assets.
+- Aesthetic: Strict Windows 98 / Championship Manager 99/00 UI. Use beveled 3D borders, `#C0C0C0` battleship gray, `#000080` navy title bars, `#FFFFFF` recessed data tables, sharp 0px corners, system/monospace fonts. NO modern rounded cards, NO glassmorphism, NO gradients, NO dark-mode SaaS styling.
+- Architecture: Keep the entire simulation headless inside `src/engine/` (seeded RNG, league, match sim, transfers, drama, training). UI components in `src/ui/` only render state and dispatch actions.
+- Assets & Deploy: Use `base: './'` in `vite.config.ts` and include `.github/workflows/deploy.yml` for GitHub Pages.
+- Verification: Always run `npm run build` and ensure zero TypeScript errors before finishing.
