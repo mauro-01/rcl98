@@ -465,8 +465,6 @@ function scandalAlertHtml(): string {
 function overviewHtml(): string {
   const club = currentClub(state);
   const table = sortTable(state.league.table);
-  const pos = positionOf(state.league.table, state.clubId);
-  const row = rowOf(state.league.table, state.clubId);
   const mood = fansMoodOf(state.fansMood);
   const fixture = state.matchday <= 38 ? playerFixtureOf(state) : null;
   const opp = fixture ? teamById(state.league, fixture.homeId === state.clubId ? fixture.awayId : fixture.homeId) : null;
@@ -485,6 +483,18 @@ function overviewHtml(): string {
       ? `<div><b>NEXT MATCH — MATCHDAY ${state.matchday}</b><br>
         ${formatDate(state.date)} · ${isHome ? 'HOME vs' : 'AWAY at'} ${opp.name} (${ordinal(positionOf(state.league.table, opp.id))} in the table)</div>`
       : '<div>The season is over. Read the verdict.</div>';
+
+  const formHistory = state.history.slice(-5);
+  const teamFormHtml =
+    state.form.length === 0
+      ? '<span class="muted small">No matches played yet.</span>'
+      : state.form
+          .map((r, i) => {
+            const h = formHistory[i];
+            const tip = h ? ` title="Matchday ${h.md} · ${esc(h.text)}"` : '';
+            return `<span class="form-chip form-${r.toLowerCase()}"${tip}>${r}</span>`;
+          })
+          .join('');
 
   const mini = table
     .slice(13)
@@ -528,8 +538,11 @@ function overviewHtml(): string {
   return `${scandalAlertHtml()}<div class="row">
     <div class="col" style="flex:2;min-width:420px">
       <div class="panel">
-        <h2>${club.name} — ${club.tier} — ${ordinal(pos)} · ${row.pts} PTS</h2>
-        <div style="margin-top:10px">${nextFixture}</div>
+        <div>${nextFixture}</div>
+        <div class="team-form">
+          <span class="team-form-label">TEAM FORM</span>
+          <span class="team-form-chips">${teamFormHtml}</span>
+        </div>
         <div style="margin-top:12px">${actions}</div>
       </div>
       <div class="panel">
@@ -546,7 +559,7 @@ function overviewHtml(): string {
         <h2>BOARD &amp; FANS</h2>
         ${meterHtml('BOARD TRUST', state.boardTrust, `${state.boardTrust}%`)}
         ${meterHtml('FANS MOOD', state.fansMood, mood)}
-        <div class="muted" style="margin-top:8px">Board Trust or Fans Mood at 0% and you're out on the street.</div>
+        <div class="muted small" style="margin-top:8px">If either of this reaches 0%, you are sacked</div>
       </div>
       <div class="panel${permSafe ? ' perm-safe' : permRelegated ? ' perm-releg' : ''}">
         <h2>PERMANENCE CHANCE${permSafe ? ' <span class="perm-safe-badge" title="Mathematically safe from relegation">SAFE!</span>' : ''}${
