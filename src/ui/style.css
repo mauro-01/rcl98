@@ -134,6 +134,7 @@ body {
   font-family: 'Courier New', monospace;
   font-weight: bold;
   font-size: 11px;
+  white-space: nowrap;
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
 }
 
@@ -307,14 +308,15 @@ input[type='number'] {
   letter-spacing: 0.5px;
 }
 
-/* Own-squad players in the transfer list use the same navy blue as LISTED. */
+/* Own-squad players in the transfer list: Windows petroleum green with a crisp white bevel edge. */
 .badge-own {
   font-size: 9px;
   font-weight: bold;
   color: #ffffff;
-  background: #000080;
+  background: #005f56;
   padding: 0 3px;
   letter-spacing: 0.5px;
+  box-shadow: inset 0 0 0 1px #ffffff;
 }
 
 .badge-xi {
@@ -347,6 +349,19 @@ input[type='number'] {
 .meter-fill {
   height: 100%;
   background: #000080;
+}
+
+/* Shared meter semantics: low/bad -> high/good across Board Trust, Fans Mood and Avoid Relegation. */
+.meter-fill.meter-bad {
+  background: #c00000;
+}
+
+.meter-fill.meter-warn {
+  background: #c08000;
+}
+
+.meter-fill.meter-good {
+  background: #008000;
 }
 
 /* ------------------------------------------------------------ match view */
@@ -1080,6 +1095,13 @@ input[type='number'] {
   color: #808080;
 }
 
+/* Unavailable manual pick stays in his slot: greyed card with a hard stop badge. */
+.pitch-slot.slot-unavailable {
+  background: #dfdfdf;
+  color: #404040;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+
 .pitch-slot.selected {
   outline: 2px solid #00a0e0;
   background: #b8ecff;
@@ -1128,6 +1150,25 @@ input[type='number'] {
 
 .badge-wrong {
   background: #c00000;
+}
+
+.badge-off {
+  background: #111111;
+}
+
+/* Thin fitness bar tucked under every pitch chip: >80 green, 60-80 amber, <60 red. */
+.slot-fit {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 1px;
+  background: #808080;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #303030;
+}
+
+.slot-fit-fill {
+  display: block;
+  height: 100%;
 }
 
 .fit-adj-txt {
@@ -1368,6 +1409,102 @@ input[type='number'] {
   margin-bottom: 4px;
 }
 
+/* ------------------------------------------------------------ training camp recovery & morale */
+
+.camp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 0;
+  border-bottom: 1px solid #a0a0a0;
+}
+
+.camp-label {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.camp-row button {
+  padding: 2px 10px;
+  font-weight: bold;
+}
+
+/* Stage extra team training points before a single debit (permanent for the run). */
+.tp-stage {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid #a0a0a0;
+}
+
+.tp-stage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 3px;
+  font-size: 11px;
+}
+
+.tp-stage-row .small {
+  margin-top: 0;
+}
+
+.camp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+
+.camp-col {
+  min-width: 0;
+}
+
+.camp-subhead {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid #808080;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
+}
+
+.physio-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 0;
+  border-bottom: 1px solid #a0a0a0;
+  font-size: 11px;
+}
+
+.physio-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.physio-fit {
+  background: #ffffff;
+  padding: 1px 4px;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+.physio-row button {
+  padding: 2px 8px;
+  font-weight: bold;
+}
+
+@media (max-width: 900px) {
+  .camp-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ------------------------------------------------------------ transfers rumour panel */
 
 .filter-row {
@@ -1577,6 +1714,16 @@ input[type='range']::-moz-range-thumb {
   color: #808080;
 }
 
+/* Injured / suspended / sent-off squad rows stay clickable: badges carry the warning, not a lock. */
+.row-unavailable td {
+  background: #f7f2f2;
+}
+
+.row-unavailable.row-picked td,
+.row-unavailable.row-selected td {
+  background: #b8ecff;
+}
+
 .assist-panel .assist-row {
   padding: 2px 0;
   border-bottom: 1px dotted #a0a0a0;
@@ -1586,9 +1733,75 @@ input[type='range']::-moz-range-thumb {
   border-bottom: none;
 }
 
-.assist-row.assist-urgent span:first-child {
+/* Dismissible yellow Win98 post-it alerts under STARTING XI STRENGTH: one card per live alert. */
+.xi-sheet {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid #808080;
+}
+
+.postit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.postit {
+  position: relative;
+  background: #ffffcc;
+  border: 1px solid #c08000;
+  border-left-width: 3px;
+  box-shadow: 2px 2px 0 #808080;
+  padding: 3px 22px 3px 6px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.postit-label {
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  color: #805000;
+}
+
+.postit-text {
+  color: #000000;
+  word-break: break-word;
+}
+
+.postit-close {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: bold;
+  padding: 1px 4px;
+}
+
+.postit-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.postit-actions button {
+  font-size: 9px;
+  padding: 1px 6px;
+  font-weight: bold;
+}
+
+/* Red Win98 blocker styling: unavailable starters and unassigned training points need action. */
+.assist-row.assist-alert span:first-child {
   color: #800000;
   font-weight: bold;
+}
+
+/* Advisory assistant tips stay neutral: optional advice, never an alarm. */
+.assist-row.assist-suggestion span:first-child {
+  color: #000000;
+  font-weight: normal;
 }
 
 .assist-resolved {
@@ -1622,7 +1835,6 @@ input[type='range']::-moz-range-thumb {
   font-size: 10px;
   font-weight: bold;
   letter-spacing: 0.5px;
-  color: #000080;
 }
 
 .assist-row.assist-batch .assist-btns button {
@@ -1659,6 +1871,36 @@ input[type='range']::-moz-range-thumb {
   color: #000000;
   background: #ffffff;
   border-left: 3px solid #c08000;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+/* 0% permanence mirrors the SAFE! panel in rose/red so it never reads as a merely low percentage. */
+.panel.perm-releg {
+  background: #ffd7d7;
+  box-shadow: inset -1px -1px #800000, inset 1px 1px #ffffff, inset -2px -2px #c00000, inset 2px 2px #ffd7d7;
+}
+
+.perm-releg-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: #ffffff;
+  background: #c00000;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf;
+}
+
+.perm-releg-note {
+  margin-top: 4px;
+  padding: 3px 5px;
+  font-size: 11px;
+  font-weight: bold;
+  color: #000000;
+  background: #ffffff;
+  border-left: 3px solid #c00000;
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
 }
 
@@ -1842,11 +2084,12 @@ input[type='range']::-moz-range-thumb {
   text-align: left;
 }
 
-/* User's fixture row: bright tint + navy edge so it never collides with the navy header. */
+/* User's fixture row: bright tint + navy edge so it never collides with the navy header.
+   Only the manager's own club name (and the score) is bold — the opponent stays regular weight. */
 .results-table tr.row-me td {
   background: #fff3b0;
   color: #000000;
-  font-weight: bold;
+  font-weight: normal;
 }
 
 .results-table tr.row-me td:first-child {
@@ -1911,5 +2154,223 @@ input[type='range']::-moz-range-thumb {
 /* Pre-signing alert above the wanted list: sits flush in the panel, not as a margin-top note. */
 .transfer-alert {
   margin: 0 0 8px;
+}
+
+/* ------------------------------------------------------------ round 29: physio dropdown, staged attribute training, OVR delta */
+
+/* Compact single-player physio row: player dropdown + PHYSIO action button. */
+.physio-pick-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.physio-pick-row label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: bold;
+  min-width: 0;
+}
+
+.physio-pick-row select {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  padding: 2px 3px;
+}
+
+.attr-pick-row {
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.attr-pick-row label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: bold;
+  min-width: 0;
+}
+
+.attr-pick-row select {
+  font-size: 11px;
+  padding: 2px 3px;
+  max-width: 100%;
+}
+
+.attr-ovr {
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  background: #ffffff;
+  padding: 2px 5px;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+.attr-grid {
+  background: #ffffff;
+  padding: 3px 4px;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+.attr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 76px auto;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 0;
+  border-bottom: 1px dotted #c0c0c0;
+  font-size: 11px;
+}
+
+.attr-row:last-child {
+  border-bottom: none;
+}
+
+.attr-name {
+  font-weight: bold;
+}
+
+.attr-val {
+  text-align: right;
+  background: #dfdfdf;
+  padding: 0 4px;
+  box-shadow: inset 1px 1px #808080, inset -1px -1px #ffffff;
+}
+
+.attr-stage {
+  text-align: right;
+  color: #006000;
+  font-weight: bold;
+}
+
+.attr-btns {
+  display: flex;
+  gap: 2px;
+}
+
+.attr-btns button {
+  font-size: 9px;
+  padding: 1px 5px;
+  font-weight: bold;
+}
+
+.attr-cost {
+  margin-top: 4px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-weight: bold;
+  background: #ffffff;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+
+.attr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+
+.attr-actions button {
+  font-size: 11px;
+  font-weight: bold;
+  padding: 3px 12px;
+}
+
+.attr-warn {
+  font-size: 10px;
+  font-weight: bold;
+  color: #ffffff;
+  background: #c00000;
+  padding: 1px 5px;
+  letter-spacing: 0.5px;
+}
+
+.progress-scroll {
+  max-height: 220px;
+}
+
+/* ------------------------------------------------------------ round 30: academy prospect pool */
+
+.academy-panel .academy-table th,
+.academy-panel .academy-table td {
+  font-size: 10px;
+  padding: 1px 4px;
+}
+
+.academy-panel .academy-table button {
+  padding: 1px 8px;
+  font-weight: bold;
+}
+
+/* Emergency academy waiver notice: yellow Win98 banner above the prospect table. */
+.academy-waiver {
+  background: #ffffcc;
+  border: 1px solid #c08000;
+  border-left-width: 3px;
+  padding: 4px 6px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.progress-table th,
+.progress-table td {
+  font-size: 10px;
+  padding: 1px 4px;
+}
+
+/* Climbers in the OVR delta tracker: green tint + bold delta. */
+.progress-table tr.row-climb td {
+  background: #d8f2d8;
+}
+
+.progress-table tr.row-climb td:last-child {
+  color: #006000;
+  font-weight: bold;
+}
+
+/* ------------------------------------------------------------ round 34a: 11/9/reserves split, league leaders */
+
+/* Reserves panel scrolls independently of the substitutes' bench above it. */
+.table-scroll.reserve-scroll {
+  max-height: calc(34vh - 90px);
+}
+
+/* Compact League Top Scorers / Top Assists grids. */
+.leaders-table th,
+.leaders-table td {
+  font-size: 10px;
+  padding: 1px 4px;
+}
+
+.leaders-table td:first-child {
+  font-family: 'Courier New', monospace;
+}
+
+/* Top Scorers and Top Assists sit side by side directly under the league table. */
+.leaders-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .leaders-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* User's club rows: the exact same yellow highlight used for the user's past match rows. */
+.grid tr.row-mine td {
+  background: #fff3b0;
+  color: #000000;
+  font-weight: bold;
+}
+
+.grid tr.row-mine td:first-child {
+  box-shadow: inset 3px 0 0 #000080;
 }
 

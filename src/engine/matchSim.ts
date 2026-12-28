@@ -1,6 +1,6 @@
 import { RNG } from './rng';
-import { arrowFor, ensureAcademyCoverForBans, lineOf } from './generator';
-import type { CityMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, Team } from './types';
+import { arrowFor, lineOf } from './generator';
+import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, Team } from './types';
 
 export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-5-1', '5-3-2'];
 export const MENTALITIES: Mentality[] = ['DEFEND', 'BALANCED', 'ATTACK'];
@@ -160,7 +160,17 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
- * Effective OVR for a match: base + form arrow - out-of-position - fatigue - city-mood nerves.
+ * Bounded morale modifier on effective match OVR: low morale costs a little composure,
+ * high morale gives a modest lift. Never overrides OVR, form or fitness.
+ */
+export function moraleMod(morale: number): number {
+  if (morale < 45) return -Math.min(2.5, ((45 - morale) / 45) * 2.5);
+  if (morale > 70) return Math.min(1.5, ((morale - 70) / 30) * 1.5);
+  return 0;
+}
+
+/**
+ * Effective OVR for a match: base + form arrow - out-of-position - fatigue - fans-mood nerves + morale.
  * Engine-only: `player.ovr` stays the immutable base skill; this is never rendered in the UI.
  */
 export function effOvr(p: Player, pressure: number, slotPos?: Pos): number {
@@ -168,6 +178,7 @@ export function effOvr(p: Player, pressure: number, slotPos?: Pos): number {
   if (slotPos) v += fitPenalty(p.pos, slotPos);
   if (p.fitness < 65) v -= (65 - p.fitness) * 0.35;
   if (pressure > 0) v -= pressure * ((100 - p.traits.nerves) / 100);
+  v += moraleMod(p.morale);
   return v;
 }
 
@@ -197,6 +208,67 @@ function available(p: Player): boolean {
   return p.injuredWeeks === 0 && p.suspendedMatches === 0 && !p.suspendedUntilSeasonEnd;
 }
 
+/** Maximum size of the matchday substitutes' bench. Everyone else in the squad is a reserve. */
+export const BENCH_SIZE = 9;
+
+/**
+ * Keeps the stored bench legal: club squad members only, never a picked starter, no duplicates,
+ * at most BENCH_SIZE ids. Returns a fresh array (never mutates the input).
+ */
+export function sanitiseBench(
+  squad: Player[],
+  startingXI: (string | null)[],
+  bench: readonly unknown[] | null | undefined,
+): string[] {
+  const byId = new Map(squad.map((p) => [p.id, p]));
+  const xi = new Set(startingXI.filter((id): id is string => typeof id === 'string' && id.length > 0));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  if (!Array.isArray(bench)) return out;
+  for (const id of bench) {
+    if (typeof id !== 'string' || id.length === 0) continue;
+    if (!byId.has(id) || xi.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= BENCH_SIZE) break;
+  }
+  return out;
+}
+
+/**
+ * Legal bench plus automatic top-up: after a sale, release or load-time sanitise, eligible
+ * (available) non-XI squad members from the reserves fill any open bench seats up to BENCH_SIZE.
+ * Respects squad size and never overlaps the starting XI. Returns a fresh array.
+ */
+export function refillBench(
+  squad: Player[],
+  startingXI: (string | null)[],
+  bench: readonly unknown[] | null | undefined,
+): string[] {
+  const out = sanitiseBench(squad, startingXI, bench);
+  if (out.length >= BENCH_SIZE) return out;
+  const xi = new Set(startingXI.filter((id): id is string => typeof id === 'string' && id.length > 0));
+  const taken = new Set(out);
+  const reserves = squad
+    .filter((p) => !xi.has(p.id) && !taken.has(p.id) && available(p))
+    .sort((a, b) => fitScore(b) - fitScore(a) || b.ovr - a.ovr || a.name.localeCompare(b.name));
+  for (const p of reserves) {
+    if (out.length >= BENCH_SIZE) break;
+    out.push(p.id);
+  }
+  return out;
+}
+
+/**
+ * Places `inId` into the bench seat held by `outId` — used when a substitute swaps into the XI
+ * (the displaced starter takes his seat) or a reserve swaps with a bench player. Returns a fresh
+ * array; callers re-run `sanitiseBench()` only after the displaced player is seated so the 9-man
+ * bench never loses a slot and nobody is silently dumped into the reserves.
+ */
+export function replaceBenchSeat(bench: readonly string[], outId: string, inId: string): string[] {
+  return bench.map((id) => (id === outId ? inId : id));
+}
+
 export interface ResolvedXI {
   /** The players who will start, in slot order (empty slots dropped). */
   xi: Player[];
@@ -211,20 +283,34 @@ export interface ResolvedXI {
   promotions: { player: Player; slot: Pos; slotIndex: number; bannedName: string }[];
 }
 
-/** Honours the manager's picks and auto-fills only the slots that are empty or unavailable. */
-export function resolveXI(team: Team, startingXI: (string | null)[], formation: Formation): ResolvedXI {
+/**
+ * Honours the manager's picks and auto-fills only empty slots. In `strict` mode (the manager's own
+ * XI) an unavailable pick stays in his slot and is reported — nothing is auto-swapped or auto-picked.
+ * When `benchIds` is supplied the substitutes' bench is exactly those available players (max 9) and
+ * reserves never come on; auto-fill also prefers bench members over reserves.
+ */
+export function resolveXI(
+  team: Team,
+  startingXI: (string | null)[],
+  formation: Formation,
+  strict = false,
+  benchIds?: readonly string[] | null,
+): ResolvedXI {
   const slots = FORMATION_LAYOUT[formation];
   const ids = slots.map((_, i) => startingXI[i] ?? null);
   const wants = ids.map((id) => (id ? team.squad.find((p) => p.id === id) ?? null : null));
+  const benchOrder = benchIds ? sanitiseBench(team.squad, ids, benchIds) : null;
+  const benchRank = benchOrder ? new Map(benchOrder.map((id, i) => [id, i])) : null;
+  // Draft bench members ahead of reserves whenever an empty slot is filled automatically.
+  const draftScore = (p: Player, slotPos: Pos): number => slotScore(p, slotPos) + (benchRank && benchRank.has(p.id) ? 1000 : 0);
   const assigned: (Player | null)[] = slots.map(() => null);
   const roles: Record<string, Pos> = {};
   const used = new Set<string>();
   const warnings: string[] = [];
   const promotions: ResolvedXI['promotions'] = [];
-  // Season-long bans ALWAYS bring a youth academy player into the squad in the banned player's
-  // exact position, whether or not the squad already has cover there.
-  ensureAcademyCoverForBans(team);
-  // Stable LINE-UP NOTES signature: one note per academy call-up currently in the squad.
+  // Season-long bans no longer auto-add academy prospects: the club gets emergency fee-free
+  // academy signings instead (see concludeMatchday). Only automatic/emergency suspension call-ups
+  // already in the squad raise the ACADEMY CALL-UP note — manual academy promotions never do.
   const bannedByPos = new Map<Pos, Player[]>();
   for (const p of team.squad) {
     if (!p.suspendedUntilSeasonEnd) continue;
@@ -233,7 +319,7 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     else bannedByPos.set(p.pos, [p]);
   }
   const matchedBans = new Set<string>();
-  for (const kid of team.squad.filter((p) => p.fromAcademy && !p.suspendedUntilSeasonEnd)) {
+  for (const kid of team.squad.filter((p) => p.fromAcademy && p.emergencyCallUp === true && !p.suspendedUntilSeasonEnd)) {
     const banned = (bannedByPos.get(kid.pos) ?? []).find((b) => !matchedBans.has(b.id)) ?? null;
     if (banned) matchedBans.add(banned.id);
     const bannedName = banned ? banned.name : '';
@@ -247,7 +333,22 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
   // Pass 1: honour every legal pick so auto-fills never steal a chosen player.
   for (let i = 0; i < slots.length; i++) {
     const p = wants[i];
-    if (!p || used.has(p.id) || !available(p)) continue;
+    if (!p || used.has(p.id)) continue;
+    if (!available(p)) {
+      // Strict (manager's XI): keep the unavailable pick in his slot so nothing auto-swaps.
+      if (!strict) continue;
+      assigned[i] = p;
+      roles[p.id] = slots[i].pos;
+      used.add(p.id);
+      warnings.push(
+        p.suspendedUntilSeasonEnd
+          ? `${slots[i].pos}: ${p.name} is BANNED FOR THE SEASON — replace him in the XI.`
+          : p.suspendedMatches > 0
+            ? `${slots[i].pos}: ${p.name} is SUSPENDED — replace him in the XI.`
+            : `${slots[i].pos}: ${p.name} is INJURED (${p.injuredWeeks}w) — replace him in the XI.`,
+      );
+      continue;
+    }
     assigned[i] = p;
     roles[p.id] = slots[i].pos;
     used.add(p.id);
@@ -257,11 +358,10 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     if (assigned[i]) continue;
     const slot = slots[i];
     const want = wants[i];
-    if (want && want.suspendedUntilSeasonEnd) {
-      // Season ban: the academy call-up is already in the squad (see ensureAcademyCoverForBans),
-      // so fill the slot with like-for-like cover — natural role first, then adjacent.
+    if (want && want.suspendedUntilSeasonEnd && !strict) {
+      // Season ban: fill the slot with like-for-like cover — natural role first, then adjacent.
       const pool = team.squad.filter((p) => !used.has(p.id) && available(p));
-      const byScore = (list: Player[]): Player[] => list.sort((a, b) => slotScore(b, slot.pos) - slotScore(a, slot.pos));
+      const byScore = (list: Player[]): Player[] => list.sort((a, b) => draftScore(b, slot.pos) - draftScore(a, slot.pos));
       const natural = byScore(pool.filter((p) => p.pos === slot.pos));
       const adjacent = byScore(pool.filter((p) => posFit(p.pos, slot.pos) === 'ADJACENT'));
       const pick: Player | null = natural[0] ?? adjacent[0] ?? null;
@@ -273,7 +373,7 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
       roles[pick.id] = slot.pos;
       used.add(pick.id);
       warnings.push(
-        pick.fromAcademy
+        pick.emergencyCallUp === true
           ? `${slot.pos}: ${want.name} is BANNED FOR THE SEASON — youth academy call-up ${pick.name} (${pick.age}yo) is in the squad.`
           : `${slot.pos}: ${want.name} is BANNED FOR THE SEASON — ${pick.name} drafted in from the bench.`,
       );
@@ -282,7 +382,7 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     const pick =
       team.squad
         .filter((p) => !used.has(p.id) && available(p))
-        .sort((a, b) => slotScore(b, slot.pos) - slotScore(a, slot.pos))[0] ?? null;
+        .sort((a, b) => draftScore(b, slot.pos) - draftScore(a, slot.pos))[0] ?? null;
     if (pick) {
       assigned[i] = pick;
       roles[pick.id] = slot.pos;
@@ -302,7 +402,7 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     const pick =
       team.squad
         .filter((p) => !used.has(p.id))
-        .sort((a, b) => slotScore(b, slot.pos) - slotScore(a, slot.pos))[0] ?? null;
+        .sort((a, b) => draftScore(b, slot.pos) - draftScore(a, slot.pos))[0] ?? null;
     if (!pick) break;
     assigned[i] = pick;
     roles[pick.id] = slot.pos;
@@ -310,10 +410,15 @@ export function resolveXI(team: Team, startingXI: (string | null)[], formation: 
     warnings.push(`${slot.pos}: EMERGENCY — ${pick.name} is ineligible but must play.`);
   }
   const xi = assigned.filter((p): p is Player => p !== null);
-  const bench = team.squad
-    .filter((p) => !used.has(p.id) && available(p))
-    .sort((a, b) => fitScore(b) - fitScore(a))
-    .slice(0, 5);
+  const bench = benchOrder
+    ? benchOrder
+        .map((id) => team.squad.find((p) => p.id === id) ?? null)
+        .filter((p): p is Player => p !== null && available(p) && !used.has(p.id))
+        .slice(0, BENCH_SIZE)
+    : team.squad
+        .filter((p) => !used.has(p.id) && available(p))
+        .sort((a, b) => fitScore(b) - fitScore(a))
+        .slice(0, BENCH_SIZE);
   return { xi, assigned, roles, bench, warnings, promotions };
 }
 
@@ -339,7 +444,7 @@ export interface XISummary {
  */
 export function xiSummary(team: Team, startingXI: (string | null)[], formation: Formation): XISummary {
   const slots = FORMATION_LAYOUT[formation];
-  const resolved = resolveXI(team, startingXI, formation);
+  const resolved = resolveXI(team, startingXI, formation, true);
   const lines: Record<PosLine, number[]> = { GK: [], DEF: [], MID: [], ATT: [] };
   const starters: number[] = [];
   for (let i = 0; i < slots.length; i++) {
@@ -386,7 +491,7 @@ export function xiSummary(team: Team, startingXI: (string | null)[], formation: 
   };
 }
 
-/** Picks the best available XI for the club's formation, plus a 5-man bench. */
+/** Picks the best available XI for the club's formation, plus a 9-man bench. */
 export function pickEleven(team: Team): ResolvedXI {
   const formation = team.formation;
   return resolveXI(team, FORMATION_LAYOUT[formation].map(() => null), formation);
@@ -415,7 +520,7 @@ export function remapStartingXI(team: Team, startingXI: (string | null)[], from:
     out[idx] = id;
     kept.add(id);
   }
-  const resolved = resolveXI(team, out, to);
+  const resolved = resolveXI(team, out, to, true);
   return resolved.assigned.map((p) => (p ? p.id : null));
 }
 
@@ -460,8 +565,8 @@ function expectedGoals(att: Strength, def: Strength, homeBoost: number): number 
 
 export interface LiveMatchOpts {
   playerClubId: string | null;
-  moodValue: number;
-  preMood: CityMood;
+  fansMood: number;
+  preMood: FansMood;
   autoManage: boolean;
   venue: string;
   /** The manager's own XI for their club. Other clubs are picked automatically. */
@@ -473,7 +578,7 @@ export function createLiveMatch(home: Team, away: Team, opts: LiveMatchOpts, see
   const pickFor = (team: Team): ResolvedXI => (opts.playerPick && opts.playerClubId === team.id ? opts.playerPick : pickEleven(team));
   const homePick = pickFor(home);
   const awayPick = pickFor(away);
-  const pressureFor = (teamId: string): number => (opts.playerClubId === teamId ? Math.max(0, (opts.moodValue - 55) / 4) : 0);
+  const pressureFor = (teamId: string): number => (opts.playerClubId === teamId ? Math.max(0, (45 - opts.fansMood) / 4) : 0);
   const mkSide = (team: Team, picked: ResolvedXI): LiveSide => ({
     teamId: team.id,
     short: team.short,
@@ -536,7 +641,12 @@ function pushBall(live: LiveMatch, key: MatchSide): void {
 
 function decayFitness(side: LiveSide): void {
   for (const p of side.onPitch) {
-    p.fitness = Math.max(8, p.fitness - (0.22 + (100 - p.attrs.stamina) * 0.004));
+    // Keepers cover far less ground than outfielders, so their match drain is much lighter.
+    const keeper = isKeeper(side, p);
+    // 90 minutes: keeper ~4-8 FIT, outfielder ~12-22 FIT lost, before the token matchday top-up.
+    const base = keeper ? 0.045 : 0.13;
+    const fatigue = (100 - p.attrs.stamina) * (keeper ? 0.0006 : 0.003);
+    p.fitness = Math.max(8, p.fitness - (base + fatigue));
   }
 }
 
@@ -548,9 +658,9 @@ function isKeeper(side: LiveSide, p: Player): boolean {
   return lineOf(roleOf(side, p)) === 'GK';
 }
 
-/** Best bench option for the slot the outgoing player was filling. */
+/** Best bench option for the slot the outgoing player was filling. Reserves are never on the bench. */
 function bestReplacement(side: LiveSide, out: Player): Player | null {
-  const avail = side.bench.filter((p) => p.injuredWeeks === 0);
+  const avail = side.bench.filter((p) => available(p));
   if (avail.length === 0) return null;
   const outRole = roleOf(side, out);
   if (lineOf(outRole) === 'GK') return avail.filter((p) => lineOf(p.pos) === 'GK').sort((a, b) => b.ovr - a.ovr)[0] ?? null;
@@ -822,6 +932,66 @@ export function setLiveMentality(live: LiveMatch, key: MatchSide, mentality: Men
 
 export { fitScore };
 
+export type XIProblemReason = 'INJURED' | 'SUSPENDED' | 'BANNED' | 'LEFT CLUB';
+
+/** One picked starter the manager cannot field as things stand. */
+export interface XIProblem {
+  slot: number;
+  slotPos: Pos;
+  playerId: string;
+  name: string;
+  reason: XIProblemReason;
+  /** Extra context, e.g. `out 3 more week(s)` — empty when there is nothing to add. */
+  detail: string;
+}
+
+/**
+ * The manager's own Starting XI check: every picked starter who is injured, suspended, banned for
+ * the season or no longer at the club. Empty slots are not flagged — they are filled on matchday.
+ */
+export function startingXIProblems(team: Team, startingXI: (string | null)[], formation: Formation): XIProblem[] {
+  const slots = FORMATION_LAYOUT[formation];
+  const problems: XIProblem[] = [];
+  for (let i = 0; i < slots.length; i++) {
+    const id = startingXI[i] ?? null;
+    if (!id) continue;
+    const p = team.squad.find((x) => x.id === id) ?? null;
+    if (!p) {
+      problems.push({
+        slot: i,
+        slotPos: slots[i].pos,
+        playerId: id,
+        name: 'Unknown player',
+        reason: 'LEFT CLUB',
+        detail: 'no longer at the club',
+      });
+      continue;
+    }
+    if (p.suspendedUntilSeasonEnd) {
+      problems.push({ slot: i, slotPos: slots[i].pos, playerId: p.id, name: p.name, reason: 'BANNED', detail: 'banned until the end of the season' });
+    } else if (p.suspendedMatches > 0) {
+      problems.push({
+        slot: i,
+        slotPos: slots[i].pos,
+        playerId: p.id,
+        name: p.name,
+        reason: 'SUSPENDED',
+        detail: `${p.suspendedMatches} match${p.suspendedMatches === 1 ? '' : 'es'} ban`,
+      });
+    } else if (p.injuredWeeks > 0) {
+      problems.push({
+        slot: i,
+        slotPos: slots[i].pos,
+        playerId: p.id,
+        name: p.name,
+        reason: 'INJURED',
+        detail: `out ${p.injuredWeeks} more week${p.injuredWeeks === 1 ? '' : 's'}`,
+      });
+    }
+  }
+  return problems;
+}
+
 export interface AssistantSuggestion {
   /** Stable key so a resolved tip stays tied to the same recommendation. */
   key: string;
@@ -829,17 +999,16 @@ export interface AssistantSuggestion {
   slot: number;
   outId: string;
   inId: string;
-  /** Injury/suspension patch rather than a form or fatigue tip. */
-  urgent: boolean;
 }
 
 /**
- * The full assistant manager batch for the upcoming match: patches every injured/suspended pick
- * first, then adds the strongest fatigue/form tips. Each bench player and slot is used once.
+ * Advisory assistant manager batch for the upcoming match: fatigue and form tips only, drawn from
+ * available bench players. Injury/suspension picks are never patched here — they block the match.
+ * Nothing is ever auto-applied: the manager decides via ACCEPT / REJECT.
  */
 export function assistantSwaps(team: Team, startingXI: (string | null)[], formation: Formation): AssistantSuggestion[] {
   const slots = FORMATION_LAYOUT[formation];
-  const resolved = resolveXI(team, startingXI, formation);
+  const resolved = resolveXI(team, startingXI, formation, true);
   const xiIds = new Set(resolved.assigned.filter((p): p is Player => p !== null).map((p) => p.id));
   const benchPool = team.squad.filter((p) => !xiIds.has(p.id) && available(p));
   if (benchPool.length === 0) return [];
@@ -856,35 +1025,11 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
     return candidates.slice().sort((a, b) => slotOvr(b, slotPos) - slotOvr(a, slotPos) || b.ovr - a.ovr)[0] ?? null;
   };
 
-  // 1. Every picked starter who is injured or suspended gets patched in the same batch.
-  for (let i = 0; i < slots.length; i++) {
-    const id = startingXI[i] ?? null;
-    if (!id) continue;
-    const wanted = team.squad.find((p) => p.id === id);
-    if (!wanted || available(wanted)) continue;
-    const current = resolved.assigned[i];
-    const replacement =
-      current && current.id !== wanted.id && !usedIn.has(current.id) ? current : bestFor(slots[i].pos, wanted.id);
-    if (!replacement) continue;
-    usedIn.add(replacement.id);
-    usedSlots.add(i);
-    const why = wanted.injuredWeeks > 0 ? `injured (${wanted.injuredWeeks}w)` : 'suspended';
-    out.push({
-      key: `out:${i}:${replacement.id}`,
-      text: `${wanted.name} (${slots[i].pos}) is ${why} — suggest ${replacement.name} starts next match.`,
-      slot: i,
-      outId: wanted.id,
-      inId: replacement.id,
-      urgent: true,
-    });
-  }
-
-  // 2. Tired or out-of-form starters with a fit bench alternative, strongest tips first.
+  // Tired or out-of-form available starters with a fit bench alternative, strongest tips first.
   const tips: { suggestion: AssistantSuggestion; score: number }[] = [];
   for (let i = 0; i < slots.length; i++) {
-    if (usedSlots.has(i)) continue;
     const starter = resolved.assigned[i];
-    if (!starter) continue;
+    if (!starter || !available(starter)) continue;
     const rep = bestFor(slots[i].pos, starter.id);
     if (!rep) continue;
     const gain = slotOvr(rep, slots[i].pos) - slotOvr(starter, slots[i].pos);
@@ -893,8 +1038,8 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
     if (!tired && !upgrade) continue;
     const text =
       starter.fitness < 62
-        ? `${starter.name} (${slots[i].pos}) is tired — suggest ${rep.name} starts next match.`
-        : `${starter.name} (${slots[i].pos}) is off form — suggest ${rep.name} starts next match.`;
+        ? `${starter.name} (${slots[i].pos}) is tired — ${rep.name} could start instead.`
+        : `${starter.name} (${slots[i].pos}) is off form — ${rep.name} could start instead.`;
     const score = (tired ? 10 : 0) + gain + (68 - starter.fitness) * 0.2;
     tips.push({
       suggestion: {
@@ -903,7 +1048,6 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
         slot: i,
         outId: starter.id,
         inId: rep.id,
-        urgent: false,
       },
       score,
     });
@@ -920,7 +1064,7 @@ export function assistantSwaps(team: Team, startingXI: (string | null)[], format
   return out;
 }
 
-/** First actionable tip from the batch (kept for single-suggestion callers). */
+/** First advisory tip from the batch (kept for single-suggestion callers). */
 export function assistantSwap(team: Team, startingXI: (string | null)[], formation: Formation): AssistantSuggestion | null {
   return assistantSwaps(team, startingXI, formation)[0] ?? null;
 }

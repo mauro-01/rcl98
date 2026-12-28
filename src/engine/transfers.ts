@@ -2,11 +2,11 @@ import { RNG, mixSeed, useRng } from './rng';
 import { calcOvr, calcValue, lineOf, makePlayer } from './generator';
 import { dateNum, formatDate, WINDOW_CLOSE_NUM, WINDOW_OPEN_NUM } from './dates';
 import { money, sortTable, teamById } from './league';
-import { FORMATION_LAYOUT } from './matchSim';
+import { FORMATION_LAYOUT, refillBench } from './matchSim';
 import type { IncomingOffer, Player, Pos, PosLine, SaveState, Team, TransferRecord } from './types';
 
 export type TargetMode = 'ALL' | 'BUY' | 'FREE';
-export type TargetSort = 'ovr' | 'value';
+export type TargetSort = 'ovr' | 'value' | 'salary' | 'age';
 export type SortDir = 'asc' | 'desc';
 
 export interface TransferFilter {
@@ -232,7 +232,14 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
   if (filter.hideOverBudget) out = out.filter((r) => r.mine || (r.counter ?? r.asking) + r.salary <= state.budget);
   const dir = filter.dir === 'asc' ? 1 : -1;
   const feeOf = (r: TargetRow): number => r.counter ?? r.asking;
-  const metric = (r: TargetRow): number => (filter.sort === 'ovr' ? r.player.ovr : feeOf(r));
+  const metric = (r: TargetRow): number =>
+    filter.sort === 'ovr'
+      ? r.player.ovr
+      : filter.sort === 'salary'
+        ? r.salary
+        : filter.sort === 'age'
+          ? r.player.age
+          : feeOf(r);
   out.sort(
     (a, b) =>
       dir * (metric(a) - metric(b)) ||
@@ -300,9 +307,35 @@ export const NEW_SIGNING_MATCHES = 4;
 /** Hard cap on free-agent signings per transfer window — extra additions must cost a transfer fee. */
 export const FREE_AGENT_WINDOW_CAP = 2;
 
+/** Hard squad size cap: no signing, promotion or release-loophole can push the squad past this. */
+export const SQUAD_LIMIT = 28;
+
+/** Shared rejection copy whenever a signing is blocked by the squad-size limit. */
+export function squadFullText(): string {
+  return `Your squad is at the ${SQUAD_LIMIT}-player limit. No signing will go through — release or sell a player first.`;
+}
+
 /** Free-agent signings already completed in the current transfer window. */
 export function freeAgentSigningsUsed(state: SaveState): number {
   return state.freeAgentSignings ?? 0;
+}
+
+/** Emergency academy waivers granted when a season-long ban crisis hits the squad. */
+export const EMERGENCY_ACADEMY_WAIVERS = 3;
+
+/** Exact board notice shown when the emergency academy waivers are granted (and while any remain). */
+export const EMERGENCY_ACADEMY_WAIVER_NOTICE =
+  'Given the circumstances, you can sign 3 young players without paying signing fee.';
+
+/** Fee-free academy signings still available from the emergency waiver grant. */
+export function academyWaiversRemaining(state: SaveState): number {
+  const v = state.freeAcademySigningsRemaining;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+}
+
+/** True while an emergency waiver covers the next academy signing fee. */
+export function academySigningFeeWaived(state: SaveState): boolean {
+  return academyWaiversRemaining(state) > 0;
 }
 
 /** True once the 2-free-agent window cap has been reached. */
@@ -313,6 +346,11 @@ export function freeAgentCapReached(state: SaveState): boolean {
 /** Shared rejection text whenever a free-agent deal is blocked by the window cap. */
 export function freeAgentCapText(): string {
   return `You have already signed ${FREE_AGENT_WINDOW_CAP} free agents this transfer window. Pay a transfer fee for any further additions.`;
+}
+
+/** Shared rejection text whenever a player released by the manager's club tries to re-sign. */
+export function releasedBlacklistText(): string {
+  return 'This player was released by your club and is blacklisted from re-signing.';
 }
 
 function completeSigning(state: SaveState, player: Player, from: Team | null, fee: number, salary: number): void {
@@ -329,6 +367,7 @@ function completeSigning(state: SaveState, player: Player, from: Team | null, fe
   player.morale = 70;
   player.fitness = Math.max(player.fitness, 85);
   mine.squad.push(player);
+  state.bench = refillBench(mine.squad, state.startingXI, state.bench);
   state.budget -= fee + salary;
   state.ledger.transferOut += fee;
   state.ledger.wages += salary;
@@ -346,7 +385,7 @@ function completeSigning(state: SaveState, player: Player, from: Team | null, fe
     fee,
     mine: true,
   });
-  state.moodValue = clamp(state.moodValue - 4, 0, 100);
+  state.fansMood = clamp(state.fansMood + 4, 0, 100);
   const fromText = from ? from.name : 'free agency';
   log(
     state,
@@ -406,6 +445,7 @@ export function completeTerms(state: SaveState, playerId: string, feeInput: numb
   const found = findMarketPlayer(state, playerId);
   const player = found ? found.player : state.freeAgents.find((p) => p.id === playerId) ?? null;
   if (!player) return { status: 'REJECTED', text: 'That player is no longer available.' };
+  if (!found && player.blacklisted === true) return { status: 'REJECTED', text: releasedBlacklistText() };
   if (!found && freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (!Number.isFinite(fee) || !Number.isFinite(salary) || fee < 0 || salary <= 0) {
@@ -418,7 +458,7 @@ export function completeTerms(state: SaveState, playerId: string, feeInput: numb
       text: `Fee plus salary comes to ${money(fee + salary)} — you only have ${money(state.budget)}.`,
     };
   }
-  if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28). Sell someone first.' };
+  if (mine.squad.length >= SQUAD_LIMIT) return { status: 'REJECTED', text: squadFullText() };
   completeSigning(state, player, found ? found.club : null, fee, salary);
   return {
     status: 'ACCEPTED',
@@ -451,7 +491,7 @@ export function negotiateWage(
     return { status: 'WALKED', text: 'Invalid contract terms.' };
   }
   if (!Number.isFinite(offer) || offer <= 0) {
-    return { status: 'WALKED', text: 'Enter a positive wage offer.' };
+    return { status: 'WALKED', text: 'Enter a positive salary offer.' };
   }
   if (offer >= demand) {
     const done = completeTerms(state, playerId, fee, demand);
@@ -464,7 +504,7 @@ export function negotiateWage(
     };
   }
   const mine = clubOf(state, state.clubId);
-  if (mine.squad.length >= 28) return { status: 'WALKED', text: 'Your squad is full (28). Sell someone first.' };
+  if (mine.squad.length >= SQUAD_LIMIT) return { status: 'WALKED', text: squadFullText() };
 
   const ratio = offer / demand;
   // Transfer-listed players have less leverage: softer acceptance floor and cheaper counters.
@@ -525,7 +565,7 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
       text: `${club.name} want ${money(fee)} plus ${money(salary)} salary. You only have ${money(state.budget)}.`,
     };
   }
-  if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28). Sell someone first.' };
+  if (mine.squad.length >= SQUAD_LIMIT) return { status: 'REJECTED', text: squadFullText() };
   if (movedThisWindow(state, playerId)) {
     return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
   }
@@ -559,10 +599,10 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
   if (fee + salary > state.budget) {
     return {
       status: 'REJECTED',
-      text: `Fee plus salary comes to ${money(fee + salary)} — beyond your ${money(state.budget)} budget.`,
+      text: `Fee plus salary comes to ${money(fee + salary)} — beyond your ${money(state.budget)} team budget.`,
     };
   }
-  if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28). Sell someone first.' };
+  if (mine.squad.length >= SQUAD_LIMIT) return { status: 'REJECTED', text: squadFullText() };
   if (movedThisWindow(state, playerId)) {
     return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
   }
@@ -617,10 +657,11 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
 export function signFreeAgent(state: SaveState, playerId: string): BidOutcome {
   const player = state.freeAgents.find((p) => p.id === playerId);
   if (!player) return { status: 'REJECTED', text: 'He has already found a club.' };
+  if (player.blacklisted === true) return { status: 'REJECTED', text: releasedBlacklistText() };
   if (freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   const mine = clubOf(state, state.clubId);
-  if (mine.squad.length >= 28) return { status: 'REJECTED', text: 'Your squad is full (28).' };
+  if (mine.squad.length >= SQUAD_LIMIT) return { status: 'REJECTED', text: squadFullText() };
   const salary = transferSalary(player);
   if (salary > state.budget) {
     return { status: 'REJECTED', text: `${player.name} wants ${money(salary)} salary — you only have ${money(state.budget)}.` };
@@ -648,9 +689,19 @@ export function toggleTransferable(state: SaveState, playerId: string): void {
 /** Minimum squad size the manager must keep after releasing a player (matchday XI + cover). */
 export const MIN_SQUAD_AFTER_RELEASE = 14;
 
+/** Release penalty: share of the player's value paid out of the team budget when he is released. */
+export const RELEASE_PENALTY_RATE = 0.1;
+
+/** Release penalty in £k for one player: 10% of his value (e.g. £70k value -> £7k penalty). */
+export function releasePenalty(player: Player): number {
+  return Math.round(player.value * RELEASE_PENALTY_RATE);
+}
+
 /**
  * Releases a squad player into the free agents pool, freeing a roster slot for new signings.
- * Refuses to strip the squad below MIN_SQUAD_AFTER_RELEASE and frozen season-banned players.
+ * Charges a 10% penalty of the player's value out of the team budget (logged under the ledger's
+ * Release penalties line). Refuses to strip the squad below MIN_SQUAD_AFTER_RELEASE and frozen
+ * season-banned players.
  */
 export function releasePlayer(state: SaveState, playerId: string): string {
   const mine = clubOf(state, state.clubId);
@@ -664,16 +715,23 @@ export function releasePlayer(state: SaveState, playerId: string): string {
   if (mine.squad.length <= MIN_SQUAD_AFTER_RELEASE) {
     return `${player.name} cannot be released — you must keep at least ${MIN_SQUAD_AFTER_RELEASE} players for matchday.`;
   }
+  const penalty = releasePenalty(player);
+  state.budget -= penalty;
+  state.ledger.releasePenalty += penalty;
   mine.squad = mine.squad.filter((p) => p.id !== playerId);
   player.listed = false;
   player.transferable = false;
   player.freeAgent = true;
+  player.blacklisted = true;
   player.morale = clamp(player.morale - 10, 0, 100);
   state.freeAgents.push(player);
   state.startingXI = state.startingXI.map((id) => (id === playerId ? null : id));
+  state.bench = refillBench(mine.squad, state.startingXI, state.bench);
   state.offers = state.offers.filter((o) => o.playerId !== playerId);
   delete state.counterOffers[playerId];
-  const text = `RELEASED: ${player.name} (${player.pos}, ${player.ovr}) has been released and joins the free agents pool.`;
+  const text = `RELEASED: ${player.name} (${player.pos}, ${player.ovr}) has been released and joins the free agents pool. ${Math.round(
+    RELEASE_PENALTY_RATE * 100,
+  )}% release penalty ${money(penalty)} paid from the team budget.`;
   log(state, text);
   return text;
 }
@@ -720,6 +778,7 @@ function completeSale(state: SaveState, offer: IncomingOffer, player: Player, fe
   state.offers = state.offers.filter((o) => o.playerId !== offer.playerId);
   if (player.suspendedUntilSeasonEnd) return suspendedText(player);
   mine.squad = mine.squad.filter((p) => p.id !== player.id);
+  state.bench = refillBench(mine.squad, state.startingXI, state.bench);
   player.listed = false;
   player.transferable = false;
   delete state.counterOffers[player.id];
@@ -738,7 +797,7 @@ function completeSale(state: SaveState, offer: IncomingOffer, player: Player, fe
     fee,
     mine: true,
   });
-  state.moodValue = clamp(state.moodValue + 6, 0, 100);
+  state.fansMood = clamp(state.fansMood - 6, 0, 100);
   for (const p of mine.squad) p.morale = clamp(p.morale - 2, 0, 100);
   const text = `SOLD: ${player.name} joins ${buyer.name} for ${money(fee)}.`;
   log(state, text);

@@ -1,6 +1,7 @@
 import { RNG } from './rng';
-import { calcOvr, calcValue, calcWage, GK_ATTR_KEYS, OUTFIELD_ATTR_KEYS } from './generator';
-import { teamById } from './league';
+import { formatDate } from './dates';
+import { calcOvr, calcValue, calcWage, GK_ATTR_KEYS, OUTFIELD_ATTR_KEYS, POS_ORDER } from './generator';
+import { money, teamById } from './league';
 import type { AttrKey, Player, SaveState, TeamFocus, TrainingState } from './types';
 
 export const ATTR_LABELS: Record<AttrKey, string> = {
@@ -48,6 +49,8 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function applyAttrGain(p: Player, attr: AttrKey, amount: number): void {
+  // First training gain locks in the player's baseline OVR for the OVR delta tracker.
+  if (p.ovrBaseline === undefined) p.ovrBaseline = p.ovr;
   p.attrs[attr] = clamp(p.attrs[attr] + amount, 20, 99);
   p.ovr = calcOvr(p.pos, p.attrs);
   p.value = calcValue(p.ovr, p.age);
@@ -56,8 +59,60 @@ function applyAttrGain(p: Player, attr: AttrKey, amount: number): void {
 
 /** Size of the fixed weekly team training point pool. */
 export const TEAM_TRAINING_POINTS = 10;
-/** Maximum number of persistent individual programmes. */
+/** Cost in £k of one extra team training point, paid from the team budget. */
+export const EXTRA_TRAINING_POINT_COST = 50;
+/** Maximum number of persistent individual programmes (one player each). */
 export const MAX_INDIVIDUAL_PROGRAMS = 3;
+
+/**
+ * Full-squad individual focus candidates: every squad member not already on another programme,
+ * plus the currently selected player. Uncapped and deterministic (formation position order,
+ * strongest OVR first, then name); the UI groups the result by squad placement.
+ */
+export function individualCandidatePool(
+  squad: Player[],
+  takenIds: ReadonlySet<string>,
+  currentId: string | null = null,
+): Player[] {
+  return squad
+    .filter((p) => !takenIds.has(p.id) || p.id === currentId)
+    .sort(
+      (a, b) =>
+        POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr || a.name.localeCompare(b.name),
+    );
+}
+
+/** Weekly team training point pool: base pool plus every point bought at the Training Camp. */
+export function teamTrainingCap(state: SaveState): number {
+  const extra = state.extraTrainingPointsBought;
+  const bought = typeof extra === 'number' && Number.isFinite(extra) ? Math.max(0, Math.trunc(extra)) : 0;
+  return TEAM_TRAINING_POINTS + bought;
+}
+
+/**
+ * Buys extra permanent team training points for the rest of the run in one transaction: debits the
+ * team budget once, logs the total under the extra-training-points ledger line, bumps the weekly
+ * point pool and writes a single news line. Nothing is charged when the request is invalid or the
+ * budget cannot cover the whole batch.
+ */
+export function buyExtraTrainingPoint(state: SaveState, points = 1): string {
+  const count = Math.trunc(points);
+  if (!Number.isFinite(count) || count < 1) {
+    return 'Buy at least one extra training point.';
+  }
+  const cost = count * EXTRA_TRAINING_POINT_COST;
+  if (state.budget < cost) {
+    return `${count} extra training point${count === 1 ? '' : 's'} cost ${money(cost)} — you only have ${money(state.budget)}.`;
+  }
+  state.budget -= cost;
+  state.ledger.trainingPoints += cost;
+  const extra = state.extraTrainingPointsBought;
+  const bought = typeof extra === 'number' && Number.isFinite(extra) ? Math.max(0, Math.trunc(extra)) : 0;
+  state.extraTrainingPointsBought = bought + count;
+  const text = `TRAINING CAMP: bought +${count} team training point${count === 1 ? '' : 's'} — ${money(cost)} from the team budget. Weekly pool now ${teamTrainingCap(state)} points.`;
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
 
 export function emptyTraining(): TrainingState {
   const individuals = Array.from({ length: MAX_INDIVIDUAL_PROGRAMS }, () => ({
@@ -82,7 +137,7 @@ export function allocateTeamPoints(state: SaveState, focus: TeamFocus, delta: nu
   const tr = state.training;
   const current = tr.teamPoints[focus] ?? 0;
   if (delta > 0) {
-    if (pointsCommitted(tr) >= TEAM_TRAINING_POINTS) return;
+    if (pointsCommitted(tr) >= teamTrainingCap(state)) return;
     tr.teamPoints[focus] = current + 1;
   } else if (delta < 0) {
     if (current <= 0) return;

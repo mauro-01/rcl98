@@ -1,5 +1,5 @@
 import { RNG } from './rng';
-import type { Fixture, League, Team, TeamStats } from './types';
+import type { Fixture, League, Player, Team, TeamStats } from './types';
 
 /** Double round-robin (38 matchdays for 20 clubs) via the circle method. */
 export function generateFixtures(teams: Team[], rng: RNG): Fixture[] {
@@ -146,8 +146,51 @@ export function playerFixture(league: League, matchday: number, clubId: string):
   return f;
 }
 
-/** £k -> "£1.2M" / "£450k" */
+/** One player plus his club, used by the league leaders tables. */
+export interface StatLeader {
+  player: Player;
+  team: Team;
+}
+
+/** Top scorers across every league squad, counting goals from all league matches played so far. */
+export function leagueTopScorers(league: League, limit = 8): StatLeader[] {
+  const out: StatLeader[] = [];
+  for (const team of league.teams) {
+    for (const player of team.squad) {
+      if (player.goals > 0) out.push({ player, team });
+    }
+  }
+  out.sort(
+    (a, b) =>
+      b.player.goals - a.player.goals ||
+      b.player.assists - a.player.assists ||
+      a.player.name.localeCompare(b.player.name),
+  );
+  return out.slice(0, limit);
+}
+
+/** Top assist providers across every league squad, counting assists from all league matches played so far. */
+export function leagueTopAssists(league: League, limit = 8): StatLeader[] {
+  const out: StatLeader[] = [];
+  for (const team of league.teams) {
+    for (const player of team.squad) {
+      if (player.assists > 0) out.push({ player, team });
+    }
+  }
+  out.sort(
+    (a, b) =>
+      b.player.assists - a.player.assists ||
+      b.player.goals - a.player.goals ||
+      a.player.name.localeCompare(b.player.name),
+  );
+  return out.slice(0, limit);
+}
+
+/** £k -> "£1.2M" / "£2.16M" / "£450k" (two decimals kept when the hundreds-of-k are non-zero) */
 export function money(k: number): string {
-  if (Math.abs(k) >= 1000) return `£${(k / 1000).toFixed(k % 1000 === 0 ? 0 : 1)}M`;
+  if (Math.abs(k) >= 1000) {
+    const m = (k / 1000).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+    return `£${m}M`;
+  }
   return `£${Math.round(k)}k`;
 }

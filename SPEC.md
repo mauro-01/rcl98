@@ -15,8 +15,8 @@
   - Fonts: `Tahoma, "MS Sans Serif", Arial, sans-serif` (UI) and `"Courier New", monospace` (tabular numbers, scores, clocks).
 - **Chrome:**
   - **Top Bar:** `RCL98 - [Club Name]`, run **Seed**, `Mute` toggle, `New Run` button.
-  - **Tabs:** `Overview`, `Squad & Tactics`, `League`, `Transfers`, `Training`.
-  - **Fixed Status Bar (Bottom):** Current Date | Matchday | Points to Safety (e.g. `-4 PTS`) | Transfer Budget | City Mood (`CALM` → `BOILING`) | Board Trust (`0–100%`).
+  - **Tabs:** `Overview`, `Squad & Tactics`, `League`, `Transfers`, `Training Camp`.
+  - **Fixed Status Bar (Bottom):** Current Date | Matchday | Points to Safety (e.g. `-4 PTS`) | Transfer Budget | Fans Mood (`CALM` → `BOILING`) | Board Trust (`0–100%`).
   - **Modals:** Classic Win98 dialog boxes with yellow `!` / red `X` icons for Dressing Room Drama, Deadline Day bids, Sacking, and End-of-Season Verdict.
 
 ## 3. File Structure
@@ -31,11 +31,11 @@
   - Players have: `id`, `name`, `pos` (`GK|DEF|MID|ATT`), `age`, `ovr`, `attrs` (`pace`, `shooting`, `passing`, `defending`, `stamina`, `penalties`), `fitness` (0–100), `morale` (0–100), `formArrow` (`↑`, `↗`, `→`, `↘`, `↓`), `value`, `wage`, `injuredWeeks`, `suspendedMatches`, and hidden traits (`ambition`, `loyalty`, `nerves`).
 - `src/engine/league.ts` — Full 38-matchday double round-robin fixture generator (simulate Matchdays 1–17 at run creation so the December table is already realistic), table sorter (Pts → GD → GF), and live "Around the Grounds" scoring.
 - `src/engine/matchSim.ts` — Shared realistic simulation engine used for ALL 10 matches every matchday:
-  - Computes team attack/midfield/defense strengths from XI `ovr` + `formArrow` modifiers + `fitness` fatigue + `formation` matchup bonuses + `mentality` (`DEFEND`, `BALANCED`, `ATTACK`) + home advantage + `City Mood` penalty on low-`nerves` players.
+  - Computes team attack/midfield/defense strengths from XI `ovr` + `formArrow` modifiers + `fitness` fatigue + `formation` matchup bonuses + `mentality` (`DEFEND`, `BALANCED`, `ATTACK`) + home advantage + `Fans Mood` penalty on low-`nerves` players.
   - Generates minute-by-minute events (chances, shots, goals, yellow/red cards, injuries, saves, penalties).
   - Supports **Instant Sim** (headless, auto-subbing exhausted/injured players) and **Interactive Watch Match** (tick-based 90-minute stream at `1x / 3x / Instant` speed with pause and mentality switch; manual subs disabled).
 - `src/engine/transfers.ts` — Active **January Transfer Window only (Jan 1 – Jan 31)**:
-  - Browse/filter realistic targets from other clubs and free agents by specific role (`ALL`, `GK`, `LB`, `CB`, `RB`, `LM`, `CM`, `RM`, `LW`, `ST`, `RW`), with sortable `OVR` / `Value` columns, plus a `LISTED` filter toggle.
+  - Browse/filter realistic targets from other clubs and free agents by specific role (`ALL`, `GK`, `LB`, `CB`, `RB`, `LM`, `CM`, `RM`, `LW`, `ST`, `RW`), with sortable `OVR` (default, descending) / `Age` / `Transfer fee` / `Salary` columns, plus a `LISTED` filter toggle. A `SQUAD FULL (28/28)` alert sits above the wanted list whenever the squad is at the 28-player cap.
   - One-click permanent Bid / Sign (free agents) with immediate clear feedback (Accept / Reject / Counter). No loans.
   - **Own squad + live lifecycle:** your players also appear in the wanted list (blue `CURRENTLY WITH US` badge, greyed, non-purchasable). Rows are derived from live squads: selling a player moves his row to the buyer as greyed `LOCKED`; buying one moves his row into your squad as `CURRENTLY WITH US`.
   - **Listed discount:** `LISTED` players have lower asking/reserve prices, softer wage/counter resistance, more counter tolerance and lower hardball/blacklist odds.
@@ -44,19 +44,20 @@
   - **Deadline Day (Jan 31):** Trigger 1–2 urgent surprise offers (incoming bid for a starter or a cut-wage veteran offering himself).
   - **Season bans are frozen:** players with `suspendedUntilSeasonEnd` cannot be listed, bid for, signed, sold, released or moved by AI clubs; they show a red `SUSPENDED` badge (greyed `row-locked` row, no purchasable action) in the Wanted list.
   - **Wages:** the Wanted list, Deadline Day table and the Squad & Tactics wage column all use the same OVR-tiered `transferSalary(player)`, so a player's wage matches on every screen.
-  - **RELEASE:** squad rows carry a `RELEASE` button that moves the player to the free agents pool (clears his XI slot, pending bids and counters) and frees a roster slot; blocked below 14 players and for season-banned players.
+  - **RELEASE:** squad rows carry a `RELEASE` button that opens a confirmation dialog showing the **10% penalty** of the player's value, then moves the player to the free agents pool (clears his XI slot, pending bids and counters) and frees a roster slot; the penalty is debited from the team budget and logged under `releasePenalty` (`Release penalties`) in the Overview Money Movements ledger. Blocked below 14 players and for season-banned players.
+- **Academy prospect pool** (Training Camp tab): 10 youth prospects (aged 16–18) rolled once per season and persisted in the save (`academy` / `academySeason`), with weighted OVR — most in the realistic mid-50s to high-60s band, a rare wonderkid at 75–86+. `PROMOTE` moves a prospect into the senior squad with the `ACADEMY` flag and a formal youth contract: an OVR-scaled signing fee (£15k–£120k, logged under `Transfer fees`) plus an OVR-scaled weekly wage (logged under `Salaries`). The pool only re-rolls when the season changes, so promoted prospects cannot be re-rolled. Manual promotions never raise an `ACADEMY CALL-UP` alert. **Suspension emergencies** (season-long bans) grant 3 emergency fee-free academy signings (`freeAcademySigningsRemaining`, normalised in `loadGame`): while waivers remain the signing fee is £0 and the counter drops by one (salary still applies); the notice `Given the circumstances, you can sign 3 young players without paying signing fee.` is logged and surfaced as a post-it and a Training Camp banner. Legacy automatic suspension call-ups keep `emergencyCallUp = true` and remain the only source of the `ACADEMY CALL-UP` post-it.
 - `src/engine/training.ts` — Weekly 2-click training:
   - 1 Team Focus (`Stamina`, `Set Pieces`, `Pressing`, `Finishing`).
-  - 1 Individual Focus (pick 1 player + 1 attribute, e.g., GK `penalties` or young DEF `defending`).
+  - Individual Focus: up to 3 players, 2 attributes each. The Training Camp player list covers the full squad (every eligible squad member), grouped and labelled by squad placement (`STARTING XI`, `BENCH`, `RESERVES`) in deterministic position/OVR/name order.
   - Small cumulative progress bars yielding `+1` to `+2` attribute gains over weeks, plus minor injury risk if pushing low-fitness players.
 - `src/engine/drama.ts` — Probabilistic dressing-room & city events (~1 every 2–3 weeks):
   - Examples: player demanding minutes, locker-room clash, bad training injury, press panic, rejected-transfer sulking, captain rallying the squad.
-  - Each event has 2–3 concise choices resolved via player traits (`ambition`, `loyalty`, `nerves`) and affecting `morale`, `boardTrust`, and `cityMood`.
+  - Each event has 2–3 concise choices resolved via player traits (`ambition`, `loyalty`, `nerves`) and affecting `morale`, `boardTrust`, and `fansMood`.
   - **Major scandals** (doping / illegal betting, at most one per season) ban 1–3 players until the end of the season and store a `scandalAlert` on the save; the Overview tab shows a prominent red Win98 FA-ruling banner naming the players, the reason and the ban length, with an `ACKNOWLEDGE` dismiss action.
 - `src/ui/matchView.ts` — The 3-panel **Match Overview** screen:
-  - **Left: Supporters Cam** (recessed CCTV frame with a packed terrace of retro SVG silhouettes, scarves, flags, banners, torches + caption). Reacts to the combination of City Mood and live scoreline: healthy moods (`CALM`/`RESTLESS`) stay hopeful at 0-0, while `HOSTILE`/`BOILING` start angrily and ease down if the team leads.
+  - **Left: Supporters Cam** (recessed CCTV frame with a packed terrace of retro SVG silhouettes, scarves, flags, banners, torches + caption). Reacts to the combination of Fans Mood and live scoreline: healthy moods (`CALM`/`RESTLESS`) stay hopeful at 0-0, while `HOSTILE`/`BOILING` start angrily and ease down if the team leads.
   - **Center: Eagle-View Pitch** (flat green rectangle, white lines, moving team dots reflecting possession/attacks, live commentary log, live rival scores ticker, Mentality controls) plus the 2-head commentary booth (routine banter every ~10 game minutes, immediate overrides for goals/reds/injuries/penalties/woodwork with a ~2.2s display hold at 1x).
-  - **Right: Manager Cam** (recessed CCTV frame with expressive retro SVG/pixel-block manager reacting live to scoreline + City Mood).
+  - **Right: Manager Cam** (recessed CCTV frame with expressive retro SVG/pixel-block manager reacting live to scoreline + Fans Mood).
 - `src/ui/app.ts` & `src/ui/style.css` — Win98 shell, tabs, tables, modals, status bar, `localStorage` autosave.
 - `src/main.ts` — Bootstraps the app.
 
@@ -68,8 +69,8 @@ Both cams use crisp, expressive retro inline SVG portraits/scenes inside inset `
 4. **Supporters – boos:** Backs turned, `"OUT! OUT!"` banner (`"BOOS ECHOING"`).
 5. **Supporters – torches out:** Flaming torches & pitchforks, flickering orange glow, `"SACK THE BOARD!"` banner (`"TORCHES OUT — SACK THE BOARD!"`).
 - Manager cam tiers: 1 = sunglasses grin (`"PURE MASTERCLASS"`), 2 = nervous clap (`"BLOW THE WHISTLE"`), 3 = sweating (`"OH GOD NO"`), 4 = red-faced (`"WHO TAUGHT YOU TO MARK?"`), 5 = sick on the touchline (`"CALL AN AMBULANCE"`).
-*Supporter tier logic:* blends City Mood with the live scoreline (`CALM`/`RESTLESS` soften one tier, `HOSTILE` raises anger when drawing or trailing, `BOILING` starts at torches and eases down as the team takes a lead). Manager cam still escalates one tier earlier for `HOSTILE`/`BOILING` at home when not winning.
-*City Mood:* `CALM < 20`, `RESTLESS < 45`, `TENSE < 67`, `HOSTILE < 86`, `BOILING ≥ 86`. Being safely above the drop zone (4+ points clear) caps mood at `RESTLESS`, 10+ points clear caps it at `CALM`.
+*Supporter tier logic:* blends Fans Mood with the live scoreline (`CALM`/`RESTLESS` soften one tier, `HOSTILE` raises anger when drawing or trailing, `BOILING` starts at torches and eases down as the team takes a lead). Manager cam still escalates one tier earlier for `HOSTILE`/`BOILING` at home when not winning.
+*Fans Mood:* `CALM > 80`, `RESTLESS > 55`, `TENSE > 33`, `HOSTILE > 14`, `BOILING ≤ 14`. Being safely above the drop zone (4+ points clear) caps mood at `RESTLESS`, 10+ points clear caps it at `CALM`.
 
 ## 5. Tactics, Formations & Progression
 - **Formations:** `4-4-2` (balanced), `4-3-3` (attacking wide, counters weak full-backs), `4-5-1` (crowds midfield, strong defensively), `5-3-2` (compact block, ideal for nicking an away draw at the league leaders).
@@ -77,7 +78,7 @@ Both cams use crisp, expressive retro inline SVG portraits/scenes inside inset `
 - **PES 6 Form Arrows:** Applied before kickoff to every player based on recent rating + morale + RNG.
 - **Win/Lose Conditions:**
   - **Win:** Finish 17th or higher after Matchday 38 → End-of-Season Verdict modal (points swing, MVP, best signing, worst flop, clutch match).
-  - **Lose (Sacked):** `Board Trust` hits `0%` mid-season OR finish 18th–20th after Matchday 38.
+  - **Lose (Sacked):** `Board Trust` or `Fans Mood` hits `0%` mid-season OR finish 18th–20th after Matchday 38.
 
 ## 6. Verification & Launch
 - Zero external runtime assets.

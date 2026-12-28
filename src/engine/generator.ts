@@ -1,5 +1,5 @@
 import { RNG } from './rng';
-import type { AttrKey, Attrs, CityMood, FormArrow, Formation, Mentality, Player, Pos, PosLine, Team, Tier, Traits } from './types';
+import type { AttrKey, Attrs, FansMood, FormArrow, Formation, Mentality, Player, Pos, PosLine, Team, Tier, Traits } from './types';
 
 export const POS_ORDER: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW'];
 
@@ -57,19 +57,105 @@ const ROLE_BIAS: Partial<Record<Pos, Partial<Attrs>>> = {
   ST: { shooting: 6, defending: -3 },
 };
 
-const FIRST = [
-  'Danny', 'Gary', 'Kevin', 'Trevor', 'Neil', 'Craig', 'Stuart', 'Alan', 'Micky', 'Tosh',
-  'Paulo', 'Diego', 'Yuri', 'Ole', 'Jan', 'Sven', 'Marco', 'Ivan', 'Dmitri', 'Pierre',
-  'Rob', 'Shaun', 'Deano', 'Baz', 'Wes', 'Kev', 'Nobby', 'Ginge', 'Sid', 'Colin',
-  'Barry', 'Terry', 'Graham', 'Lee', 'Warren', 'Jody', 'Karl', 'Dwayne', 'Vince', 'Igor',
+interface NameRegion {
+  first: string[];
+  last: string[];
+}
+
+/** Balanced international name pools: English/European, Latin American, Japanese/Korean, African. */
+const NAME_REGIONS: NameRegion[] = [
+  {
+    first: [
+      'Danny', 'Gary', 'Kevin', 'Trevor', 'Neil', 'Craig', 'Stuart', 'Alan', 'Micky', 'Tosh',
+      'Rob', 'Shaun', 'Deano', 'Baz', 'Wes', 'Kev', 'Nobby', 'Ginge', 'Sid', 'Colin',
+      'Barry', 'Terry', 'Graham', 'Lee', 'Warren', 'Jody', 'Karl', 'Dwayne',
+      'Ole', 'Jan', 'Sven', 'Marco', 'Ivan', 'Dmitri', 'Pierre', 'Paolo', 'Lars', 'Nils',
+      'Matteo', 'Luca', 'Tomas', 'Stefan', 'Karol', 'Erik', 'Henrik', 'Zoltan', 'Yuri', 'Vince',
+      'Hans', 'Andres', 'Miguel', 'Joao', 'Igor',
+    ],
+    last: [
+      'Fletcher', 'Hollins', 'Baxter', 'Marlow', 'Cromwell', 'Dunbar', 'Eastwood', 'Fairclough', 'Grimshaw', 'Haversham',
+      'Ingram', 'Jarvis', 'Kettle', 'Lomax', 'Mercer', 'Newbold', 'Oakes', 'Prentice', 'Quill', 'Renshaw',
+      'Sharpe', 'Tilbrook', 'Upton', 'Vane', 'Wexley', 'Yardley', 'Ashby', 'Bramley', 'Cobb', 'Dexter',
+      'Ellery', 'Fenwick', 'Goddard', 'Hobbs', 'Ives', 'Jupp', 'Kemp', 'Lacey', 'Mott', 'Naylor',
+      'Odell', 'Pym', 'Quigley', 'Rudge', 'Sowerby', 'Tremayne', 'Vickers', 'Wint', 'Yates',
+      'Bergstrom', 'Lindqvist', 'Novak', 'Kowalski', 'Petrov', 'Volkov', 'Dubois', 'Marchand', 'Zola', 'Rossi',
+      'Moretti', 'Bianchi', 'Conti', 'Schmidt', 'Weber', 'Fischer', 'Jansen', 'De Vries', 'Bakker', 'Carvalho',
+    ],
+  },
+  {
+    first: [
+      'Diego', 'Jorge', 'Carlos', 'Luis', 'Ramon', 'Mateo', 'Thiago', 'Alejandro', 'Cesar', 'Rodrigo',
+      'Emilio', 'Fernando', 'Hector', 'Javier', 'Nicolas', 'Pablo', 'Sergio', 'Gonzalo', 'Ricardo', 'Esteban',
+      'Rafael', 'Julio', 'Marcos', 'Oscar',
+    ],
+    last: [
+      'Alvarez', 'Castillo', 'Morales', 'Vargas', 'Rojas', 'Herrera', 'Mendoza', 'Ortega', 'Delgado', 'Navarro',
+      'Fuentes', 'Paredes', 'Cabrera', 'Ibarra', 'Quintero', 'Salazar', 'Tapia', 'Villalba', 'Acosta', 'Benitez',
+      'Ferreira', 'Almeida', 'Cordero', 'Montoya',
+    ],
+  },
+  {
+    first: [
+      'Hiroshi', 'Kenji', 'Tatsuya', 'Daiki', 'Yuki', 'Takumi', 'Riku', 'Daisuke', 'Koji', 'Kazuo',
+      'Min-jun', 'Ji-hoon', 'Seung-woo', 'Hyun-woo', 'Sung-min', 'Jae-hyun',
+    ],
+    last: [
+      'Tanaka', 'Sato', 'Suzuki', 'Takahashi', 'Watanabe', 'Yamamoto', 'Nakamura', 'Kobayashi', 'Fujita', 'Hayashi',
+      'Mori', 'Shimizu', 'Kato', 'Kim', 'Park', 'Lee', 'Choi', 'Jung', 'Kang', 'Cho',
+      'Yoon', 'Lim',
+    ],
+  },
+  {
+    first: [
+      'Kwame', 'Kofi', 'Yaw', 'Chidi', 'Emeka', 'Uche', 'Tunde', 'Femi', 'Segun', 'Musa',
+      'Amadou', 'Ousmane', 'Cheikh', 'Moussa', 'Thabo', 'Sipho', 'Themba', 'Bongani', 'Rashid', 'Juma',
+      'Ayo', 'Tafadzwa', 'Kabelo', 'Nnamdi',
+    ],
+    last: [
+      'Mensah', 'Boateng', 'Owusu', 'Appiah', 'Okafor', 'Eze', 'Adeyemi', 'Balogun', 'Okonkwo', 'Nwosu',
+      'Diallo', 'Traore', 'Diop', 'Sow', 'Camara', 'Ndiaye', 'Mokoena', 'Ndlovu', 'Dlamini', 'Banda',
+      'Phiri', 'Mwangi', 'Otieno', 'Kamau',
+    ],
+  },
 ];
-const LAST = [
-  'Fletcher', 'Hollins', 'Baxter', 'Marlow', 'Cromwell', 'Dunbar', 'Eastwood', 'Fairclough', 'Grimshaw', 'Haversham',
-  'Ingram', 'Jarvis', 'Kettle', 'Lomax', 'Mercer', 'Newbold', 'Oakes', 'Prentice', 'Quill', 'Renshaw',
-  'Sharpe', 'Tilbrook', 'Upton', 'Vane', 'Wexley', 'Yardley', 'Zola', 'Ashby', 'Bramley', 'Cobb',
-  'Dexter', 'Ellery', 'Fenwick', 'Goddard', 'Hobbs', 'Ives', 'Jupp', 'Kemp', 'Lacey', 'Mott',
-  'Naylor', 'Odell', 'Pym', 'Quigley', 'Rudge', 'Sowerby', 'Tremayne', 'Vickers', 'Wint', 'Yates',
-];
+
+/**
+ * Rolls a full player name. With a `used` set the name is guaranteed unique across every previously
+ * registered player, falling back to a deterministic sweep of every region's combinations.
+ */
+function rollName(rng: RNG, used?: Set<string>): string {
+  const draw = (): string => {
+    const region = rng.pick(NAME_REGIONS);
+    return `${rng.pick(region.first)} ${rng.pick(region.last)}`;
+  };
+  if (!used) return draw();
+  for (let i = 0; i < 80; i++) {
+    const name = draw();
+    if (!used.has(name)) {
+      used.add(name);
+      return name;
+    }
+  }
+  for (const region of NAME_REGIONS) {
+    for (const first of region.first) {
+      for (const last of region.last) {
+        const name = `${first} ${last}`;
+        if (!used.has(name)) {
+          used.add(name);
+          return name;
+        }
+      }
+    }
+  }
+  // Pool exhausted (never in practice): deterministic numbered suffix.
+  const base = `${NAME_REGIONS[0].first[0]} ${NAME_REGIONS[0].last[0]}`;
+  let n = 2;
+  while (used.has(`${base} ${n}`)) n++;
+  const name = `${base} ${n}`;
+  used.add(name);
+  return name;
+}
 
 interface ClubSeed {
   name: string;
@@ -162,9 +248,8 @@ export function refreshArrow(p: Player, rng: RNG): void {
   p.formArrow = arrowFor(rating, p.morale, rng.range(-0.6, 0.6));
 }
 
-export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number): Player {
-  const first = rng.pick(FIRST);
-  const last = rng.pick(LAST);
+export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number, usedNames?: Set<string>): Player {
+  const name = rollName(rng, usedNames);
   const age = lineOf(pos) === 'GK' ? rng.int(22, 36) : rng.int(18, 35);
   const o = clamp(ovr, 40, 95);
   const attrs = attrsFromOvr(pos, o, rng);
@@ -172,7 +257,7 @@ export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number): Player 
   const traits: Traits = { ambition: rng.int(25, 90), loyalty: rng.int(20, 90), nerves: rng.int(25, 95) };
   return {
     id,
-    name: `${first} ${last}`,
+    name,
     pos,
     age,
     ovr: calcOvr(pos, attrs),
@@ -214,14 +299,14 @@ const SQUAD_PLAN: Record<Pos, number[]> = {
   RW: [-1],
 };
 
-function buildSquad(rng: RNG, teamIndex: number, seed: ClubSeed): Player[] {
+function buildSquad(rng: RNG, teamIndex: number, seed: ClubSeed, usedNames: Set<string>): Player[] {
   const squad: Player[] = [];
   const base = seed.avg + 4;
   let n = 0;
   for (const pos of POS_ORDER) {
     const offsets = SQUAD_PLAN[pos];
     for (let i = 0; i < offsets.length; i++) {
-      squad.push(makePlayer(rng, `p${teamIndex}_${n++}`, pos, base + offsets[i] + rng.int(-2, 2)));
+      squad.push(makePlayer(rng, `p${teamIndex}_${n++}`, pos, base + offsets[i] + rng.int(-2, 2), usedNames));
     }
   }
   // Scrappers get realistic flaws before the squad average is normalised.
@@ -293,9 +378,11 @@ function pickTactics(rng: RNG, tier: Tier): { formation: Formation; mentality: M
 export function generateTeams(rng: RNG): Team[] {
   const seeds = clubSeeds(rng);
   const teams: Team[] = [];
+  // One name book across all 20 squads so no two league players ever share a full name.
+  const usedNames = new Set<string>();
   for (let i = 0; i < seeds.length; i++) {
     const s = seeds[i];
-    const squad = buildSquad(rng, i, s);
+    const squad = buildSquad(rng, i, s, usedNames);
     flagListings(squad, rng);
     const tactics = pickTactics(rng, s.tier);
     const budget = s.tier === 'CONTENDER' ? rng.int(8000, 15000) : s.tier === 'MID' ? rng.int(3500, 6500) : rng.int(1200, 2600);
@@ -328,27 +415,19 @@ function hashText(text: string): number {
 }
 
 /**
- * Summons a 17-year-old academy player for a role when a season ban leaves the squad with no cover
- * there. OVR is one point below the weakest player in the squad (61 -> 60), clamped safely above 0.
- * Added straight into `team.squad`; deterministic when no RNG is supplied.
+ * Summons an academy player for a role when a season-long suspension leaves the squad with no cover
+ * there. Uses the exact Training Camp academy prospect roll (weighted OVR with wonderkid odds,
+ * aged 16-18) rather than the weakest squad player's rating. Added straight into `team.squad`;
+ * deterministic when no RNG is supplied.
  */
 export function promoteYouthPlayer(team: Team, pos: Pos, rng?: RNG): Player {
-  const minOvr = team.squad.length === 0 ? 61 : team.squad.reduce((min, p) => Math.min(min, p.ovr), 99);
-  const targetOvr = Math.max(1, minOvr - 1);
   const teamRng = rng ?? new RNG(hashText(`${team.id}:${pos}:${team.squad.length}`));
   let n = team.squad.length;
   let id = `${YOUTH_ID_PREFIX}${team.id}_${n}`;
   while (team.squad.some((p) => p.id === id)) id = `${YOUTH_ID_PREFIX}${team.id}_${++n}`;
-  const kid = makePlayer(teamRng, id, pos, targetOvr);
-  kid.age = 17;
-  kid.ovr = targetOvr;
-  kid.attrs = attrsFromOvr(pos, targetOvr, teamRng);
-  kid.value = calcValue(targetOvr, kid.age);
-  kid.wage = calcWage(kid.value);
-  kid.listed = false;
-  kid.transferable = false;
-  kid.freeAgent = false;
+  const kid = rollYouthProspect(teamRng, id, pos, new Set(team.squad.map((p) => p.name)));
   kid.fromAcademy = true;
+  kid.emergencyCallUp = true;
   team.squad.push(kid);
   return kid;
 }
@@ -385,7 +464,7 @@ export function ensureAcademyCoverForBans(team: Team): AcademyCallUp[] {
   return calls;
 }
 
-export function generateFreeAgents(rng: RNG): Player[] {
+export function generateFreeAgents(rng: RNG, usedNames?: Set<string>): Player[] {
   const out: Player[] = [];
   const pool: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW', 'CB', 'CM', 'ST', 'LB', 'RM'];
   for (let i = 0; i < 12; i++) {
@@ -393,7 +472,7 @@ export function generateFreeAgents(rng: RNG): Player[] {
     const field = rng.chance(0.55);
     const age = field ? rng.int(19, 25) : rng.int(30, 36);
     const ovr = field ? rng.int(60, 72) : rng.int(63, 74);
-    const p = makePlayer(rng, `fa_${i}`, pos, ovr);
+    const p = makePlayer(rng, `fa_${i}`, pos, ovr, usedNames);
     p.age = age;
     p.value = Math.round(calcValue(p.ovr, p.age) * (field ? 0.9 : 0.6));
     p.wage = calcWage(p.value);
@@ -402,6 +481,115 @@ export function generateFreeAgents(rng: RNG): Player[] {
     out.push(p);
   }
   return out;
+}
+
+// ---------------------------------------------------------------- academy pool
+
+/** Number of youth prospects in the club academy pool each season. */
+export const ACADEMY_POOL_SIZE = 10;
+
+/**
+ * Weighted OVR roll for a youth prospect: most sit in the realistic youth band (52-68) with a
+ * rare wonderkid roll (75-86).
+ */
+function rollAcademyOvr(rng: RNG): number {
+  const roll = rng.next();
+  if (roll < 0.03) return rng.int(75, 86);
+  if (roll < 0.15) return rng.int(66, 71);
+  if (roll < 0.55) return rng.int(58, 64);
+  return rng.int(52, 57);
+}
+
+/** First pro contract / signing fee in £k for an academy prospect, scaled by OVR (15-120). */
+export function academySigningFee(ovr: number): number {
+  const raw = 15 + Math.max(0, ovr - 50) * 3.5;
+  return Math.max(15, Math.min(120, Math.round(raw / 5) * 5));
+}
+
+/** Weekly youth wage in £k for an academy prospect, scaled by OVR (low for 50-65, high for 75+). */
+export function academyWage(ovr: number): number {
+  const raw =
+    ovr < 65 ? 4 + Math.max(0, ovr - 50) * 0.4 : ovr < 75 ? 10 + (ovr - 65) * 1.2 : 22 + (ovr - 75) * 4;
+  return Math.max(4, Math.round(raw / 5) * 5);
+}
+
+/** Age band for every youth prospect: academy pool and suspension call-ups alike. */
+export const YOUTH_AGE_MIN = 16;
+export const YOUTH_AGE_MAX = 18;
+
+/** Weighted academy nationality pool: mostly English with a healthy MEX contingent. */
+const ACADEMY_NATIONS: { code: string; weight: number }[] = [
+  { code: 'ENG', weight: 42 },
+  { code: 'MEX', weight: 14 },
+  { code: 'SCO', weight: 7 },
+  { code: 'WAL', weight: 6 },
+  { code: 'IRL', weight: 6 },
+  { code: 'FRA', weight: 5 },
+  { code: 'ESP', weight: 4 },
+  { code: 'BRA', weight: 4 },
+  { code: 'ARG', weight: 3 },
+  { code: 'NED', weight: 3 },
+  { code: 'ITA', weight: 3 },
+  { code: 'GER', weight: 3 },
+];
+
+/** Weighted nationality roll for an academy prospect (MEX carries a double-digit share). */
+export function rollAcademyNationality(rng: RNG): string {
+  const total = ACADEMY_NATIONS.reduce((sum, n) => sum + n.weight, 0);
+  let roll = rng.next() * total;
+  for (const n of ACADEMY_NATIONS) {
+    roll -= n.weight;
+    if (roll < 0) return n.code;
+  }
+  return ACADEMY_NATIONS[0].code;
+}
+
+/**
+ * Shared youth prospect roll: weighted OVR (wonderkid odds included), aged 16-18, academy wage
+ * and clean transfer flags. Used by the Training Camp academy pool AND by suspension call-ups, so
+ * both draw from the exact same formula.
+ */
+export function rollYouthProspect(rng: RNG, id: string, pos: Pos, usedNames?: Set<string>): Player {
+  const ovr = rollAcademyOvr(rng);
+  const p = makePlayer(rng, id, pos, ovr, usedNames);
+  p.age = rng.int(YOUTH_AGE_MIN, YOUTH_AGE_MAX);
+  p.nationality = rollAcademyNationality(rng);
+  p.ovr = ovr;
+  p.attrs = attrsFromOvr(pos, ovr, rng);
+  p.value = calcValue(p.ovr, p.age);
+  p.wage = academyWage(p.ovr);
+  p.fitness = rng.int(80, 100);
+  p.morale = rng.int(55, 80);
+  p.listed = false;
+  p.transferable = false;
+  p.freeAgent = false;
+  p.fromAcademy = false;
+  return p;
+}
+
+/** Balanced line-out plan for the 10-man academy pool: 2 GK, 3 DEF, 3 MID, 2 ATT. */
+const ACADEMY_LINE_PLAN: PosLine[] = ['GK', 'DEF', 'MID', 'ATT', 'GK', 'DEF', 'MID', 'ATT', 'DEF', 'MID'];
+
+/** Specific positions available within each line for academy prospect rolls. */
+const ACADEMY_LINE_POSITIONS: Record<PosLine, Pos[]> = {
+  GK: ['GK'],
+  DEF: ['LB', 'CB', 'RB'],
+  MID: ['LM', 'CM', 'RM'],
+  ATT: ['LW', 'ST', 'RW'],
+};
+
+/**
+ * Builds the season's academy pool: 10 randomized prospects aged 16-18 with weighted OVR,
+ * balanced across GK / DEF / MID / ATT so every line gets representation before anyone doubles up.
+ */
+export function generateAcademyPool(rng: RNG, tag = 'acad', usedNames?: Set<string>): Player[] {
+  const pool: Player[] = [];
+  for (let i = 0; i < ACADEMY_POOL_SIZE; i++) {
+    const line = ACADEMY_LINE_PLAN[i % ACADEMY_LINE_PLAN.length];
+    const pos = rng.pick<Pos>(ACADEMY_LINE_POSITIONS[line]);
+    pool.push(rollYouthProspect(rng, `${YOUTH_ID_PREFIX}${tag}_${i}`, pos, usedNames));
+  }
+  return pool;
 }
 
 // ---------------------------------------------------------------- president
@@ -413,7 +601,7 @@ export interface BriefingInput {
   /** Points behind 17th place. Positive = already safe. */
   fromSafety: number;
   budget: number;
-  mood: CityMood;
+  mood: FansMood;
   trust: number;
   matchesLeft: number;
 }
@@ -438,7 +626,7 @@ const SACKED_REASONS = [
   'He put a centre-half up front and a striker at centre-half. On purpose.',
 ];
 
-const MOOD_QUOTES: Record<CityMood, string> = {
+const MOOD_QUOTES: Record<FansMood, string> = {
   CALM: 'The city is calm, which in this town just means nobody has found the pitchforks yet.',
   RESTLESS: 'The city is restless. The pub landlords have stopped asking how we got on.',
   TENSE: 'The city is tense. The local phone-in has been extended by an hour.',
@@ -478,7 +666,7 @@ function oddsLine(pct: number): string {
 
 /** Dry, seeded note from the fictional club president. */
 export function presidentBriefing(rng: RNG, input: BriefingInput): Briefing {
-  const sackedManager = `${rng.pick(FIRST)} ${rng.pick(LAST)}`;
+  const sackedManager = rollName(rng);
   const oddsPct = survivalOdds(input.fromSafety, input.trust, input.matchesLeft);
   const greeting = `Dear Candidate,`;
   const paragraphs: string[] = [];
@@ -495,7 +683,7 @@ export function presidentBriefing(rng: RNG, input: BriefingInput): Briefing {
   paragraphs.push(
     `${MOOD_QUOTES[input.mood]} ${TRUST_QUOTES[trustBand(input.trust)]}`,
   );
-  paragraphs.push(`I have made \u00a3${input.budget.toLocaleString('en-GB')}k available. Spend it like it is your own money, which, by the end of May, it will effectively be.`);
+  paragraphs.push('Below you can find information about the current budget.');
   paragraphs.push(`${oddsLine(oddsPct)} Our survival odds: ${oddsPct}%.`);
   paragraphs.push('We expect eleven men who run. Or at least eleven men who sweat convincingly. Sign below.');
   return { greeting, paragraphs, sackedManager, oddsPct };

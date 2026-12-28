@@ -1,14 +1,25 @@
-import { RNG, mixSeed } from './rng';
+import { RNG, mixSeed, useRng } from './rng';
 import { formatDate, dateForMatchday, dateNum, DEADLINE_DATE, WINDOW_CLOSE_NUM, WINDOW_OPEN_NUM } from './dates';
 import { createTable, fixturesForMatchday, money, positionOf, recordFixture, remainingFixtures, rowOf, safetyMargin, sortTable, teamById } from './league';
 import { generateFixtures } from './league';
-import { ensureAcademyCoverForBans, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
-import { autoStartingXI, createLiveMatch, resolveXI, simMinute, simToEnd } from './matchSim';
+import { ACADEMY_POOL_SIZE, academySigningFee, academyWage, calcOvr, calcValue, calcWage, generateAcademyPool, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
+import { autoStartingXI, createLiveMatch, refillBench, resolveXI, simMinute, simToEnd, startingXIProblems } from './matchSim';
 import { rollDrama } from './drama';
-import { avgOvr, rollAiTransfers, rollIncomingOffers, triggerDeadlineDay } from './transfers';
-import { applyWeeklyTraining, emptyTraining } from './training';
+import {
+  EMERGENCY_ACADEMY_WAIVERS,
+  EMERGENCY_ACADEMY_WAIVER_NOTICE,
+  SQUAD_LIMIT,
+  academyWaiversRemaining,
+  avgOvr,
+  rollAiTransfers,
+  rollIncomingOffers,
+  squadFullText,
+  triggerDeadlineDay,
+} from './transfers';
+import { ATTR_LABELS, MAX_INDIVIDUAL_PROGRAMS, applyWeeklyTraining, emptyTraining, trainingKeysFor } from './training';
 import type {
-  CityMood,
+  AttrKey,
+  FansMood,
   Fixture,
   League,
   LiveMatch,
@@ -27,8 +38,14 @@ export const FIRST_MATCHDAY = 18;
 /** Bumped whenever the save schema changes; older saves are discarded. */
 export const SAVE_VERSION = 10;
 
-/** Specialist doctor fee in £k, paid from the transfer budget. */
+/** Specialist doctor fee in £k, paid from the team budget. */
 export const DOCTOR_COST = 150;
+
+/** Single-player physio fee in £k, paid from the team budget. */
+export const PHYSIO_ONE_COST = 10;
+
+/** Staged attribute training fee in £k per attribute point, paid from the team budget. */
+export const ATTR_POINT_COST = 25;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -40,11 +57,11 @@ export function ordinal(n: number): string {
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
-export function cityMoodOf(v: number): CityMood {
-  if (v < 20) return 'CALM';
-  if (v < 45) return 'RESTLESS';
-  if (v < 67) return 'TENSE';
-  if (v < 86) return 'HOSTILE';
+export function fansMoodOf(v: number): FansMood {
+  if (v > 80) return 'CALM';
+  if (v > 55) return 'RESTLESS';
+  if (v > 33) return 'TENSE';
+  if (v > 14) return 'HOSTILE';
   return 'BOILING';
 }
 
@@ -57,15 +74,18 @@ export function currentClub(state: SaveState): Team {
   return teamById(state.league, state.clubId);
 }
 
-export function recoverSquads(teams: Team[], rng: RNG): void {
+export function recoverSquads(teams: Team[], rng: RNG, playedIds: ReadonlySet<string> = new Set()): void {
   for (const t of teams) {
     for (const p of t.squad) {
       if (p.injuredWeeks > 0) {
         p.injuredWeeks--;
-        p.fitness = Math.min(100, p.fitness + 10);
+        // Injured players recover in the treatment room — unless they played this matchday.
+        if (!playedIds.has(p.id)) p.fitness = Math.min(100, p.fitness + 10);
         if (p.injuredWeeks === 0) p.fitness = Math.max(p.fitness, 70);
       } else {
-        p.fitness = Math.min(100, p.fitness + rng.int(16, 24));
+        // Starters who played keep their matchday drain: only a token top-up so nobody recovers to 100.
+        // Bench / reserve players (who did not play) recover far more per matchday.
+        p.fitness = Math.min(100, p.fitness + (playedIds.has(p.id) ? rng.int(0, 2) : rng.int(24, 34)));
       }
       if (p.suspendedMatches > 0) p.suspendedMatches--;
     }
@@ -74,12 +94,12 @@ export function recoverSquads(teams: Team[], rng: RNG): void {
 
 /**
  * Starting rescue budget (£k): a triangular roll across £1.0M-£3.0M centred on £2.0M,
- * nudged slightly by club tier and board mood so no run starts with a £5M war chest.
+ * nudged slightly by club tier, board trust and fans mood so no run starts with a £5M war chest.
  */
-export function rollRescueBudget(tier: Tier, boardTrust: number, moodValue: number, rng: RNG): number {
+export function rollRescueBudget(tier: Tier, boardTrust: number, fansMood: number, rng: RNG): number {
   const base = 1000 + rng.int(0, 1000) + rng.int(0, 1000);
   const tierAdj = tier === 'CONTENDER' ? 150 : tier === 'MID' ? 50 : -100;
-  const moodAdj = clamp(Math.round((60 - moodValue) / 4), -50, 50);
+  const moodAdj = clamp(Math.round((fansMood - 40) / 4), -50, 50);
   const boardAdj = clamp(Math.round((boardTrust - 50) * 4), -50, 50);
   const rolled = clamp(base + tierAdj + moodAdj + boardAdj, 1000, 3000);
   return Math.round(rolled / 10) * 10;
@@ -89,11 +109,14 @@ export function rollRescueBudget(tier: Tier, boardTrust: number, moodValue: numb
 export function createGame(seed: number): SaveState {
   const rng = new RNG(seed);
   const teams = generateTeams(rng);
+  const usedNames = new Set<string>();
+  for (const t of teams) for (const p of t.squad) usedNames.add(p.name);
   const fixtures = generateFixtures(teams, rng);
   const league: League = { teams, fixtures, table: createTable(teams) };
 
   for (let md = 1; md <= FIRST_MATCHDAY - 1; md++) {
     const list = fixturesForMatchday(league, md);
+    const played = new Set<string>();
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       const home = teamById(league, f.homeId);
@@ -101,13 +124,15 @@ export function createGame(seed: number): SaveState {
       const live = createLiveMatch(
         home,
         away,
-        { playerClubId: null, moodValue: 40, preMood: 'RESTLESS', autoManage: true, venue: '' },
+        { playerClubId: null, fansMood: 60, preMood: 'RESTLESS', autoManage: true, venue: '' },
         mixSeed(seed, md, i * 17 + 3),
       );
       simToEnd(live);
       recordFixture(league, f, live.home.score, live.away.score);
+      for (const p of live.home.played) played.add(p.id);
+      for (const p of live.away.played) played.add(p.id);
     }
-    recoverSquads(teams, rng);
+    recoverSquads(teams, rng, played);
   }
 
   const sorted = sortTable(league.table);
@@ -123,14 +148,19 @@ export function createGame(seed: number): SaveState {
     // Nothing is transfer-listed at your club by default; the manager opts players in.
     p.listed = false;
     p.transferable = false;
+    // Baseline OVR for the Training Camp squad progress / OVR delta tracker.
+    p.ovrBaseline = p.ovr;
     refreshArrow(p, rng);
   }
 
   const startPosition = positionOf(league.table, club.id);
   const boardTrust = 52;
-  const moodValue = 30;
-  const initialBudget = rollRescueBudget(club.tier, boardTrust, moodValue, rng);
+  const fansMood = 70;
+  const initialBudget = rollRescueBudget(club.tier, boardTrust, fansMood, rng);
   club.budget = initialBudget;
+  // Matchday squad split: 11 starters, a 9-man substitutes' bench, everyone else in the reserves.
+  const startingXI = autoStartingXI(club, '4-4-2');
+  const bench = resolveXI(club, startingXI, '4-4-2').bench.map((p) => p.id);
   const state: SaveState = {
     version: SAVE_VERSION,
     seed,
@@ -140,15 +170,16 @@ export function createGame(seed: number): SaveState {
     date: dateForMatchday(FIRST_MATCHDAY),
     matchday: FIRST_MATCHDAY,
     league,
-    freeAgents: generateFreeAgents(rng),
+    freeAgents: generateFreeAgents(rng, usedNames),
     budget: club.budget,
     startBudget: initialBudget,
     initialBudget,
-    ledger: { transferIn: 0, fines: 0, transferOut: 0, wages: 0, doctor: 0, extraBudget: 0 },
+    ledger: { transferIn: 0, fines: 0, transferOut: 0, wages: 0, doctor: 0, recovery: 0, training: 0, trainingPoints: 0, releasePenalty: 0, extraBudget: 0 },
     boardTrust,
-    moodValue,
+    fansMood,
     formation: '4-4-2',
-    startingXI: autoStartingXI(club, '4-4-2'),
+    startingXI,
+    bench,
     mentality: 'BALANCED',
     training: emptyTraining(),
     offers: [],
@@ -168,9 +199,16 @@ export function createGame(seed: number): SaveState {
     deadlineSpecials: [],
     history: [],
     blockedClubs: [],
+    academy: [],
+    academySeason: '',
+    academyPoolSize: ACADEMY_POOL_SIZE,
     transferLog: [],
     freeAgentSignings: 0,
+    freeAcademySigningsRemaining: 0,
+    emergencyWaiverSeason: null,
   };
+  // Season-start check: roll the club's 10-man academy pool for the 1998/99 campaign.
+  ensureAcademyPool(state);
   state.log.unshift({
     date: formatDate(state.date),
     text: `${club.name} are ${ordinal(startPosition)} on ${chosenRow.pts} points. You have 21 matches to keep them up.`,
@@ -191,26 +229,19 @@ export function beginMatchday(state: SaveState, autoManage: boolean): MatchdaySe
   const club = currentClub(state);
   club.formation = state.formation;
   club.mentality = state.mentality;
-  const playerPick = resolveXI(club, state.startingXI, state.formation);
-  // Season-banned picks: log the cover (bench swap or youth call-up differently) and seat it in the saved XI.
-  for (let i = 0; i < state.startingXI.length; i++) {
-    const id = state.startingXI[i];
-    if (!id) continue;
-    const want = club.squad.find((p) => p.id === id);
-    if (!want || !want.suspendedUntilSeasonEnd) continue;
-    const pick = playerPick.assigned[i];
-    if (!pick || pick.id === id) continue;
-    const role = playerPick.roles[pick.id] ?? pick.pos;
-    const text = pick.fromAcademy || pick.id.startsWith(YOUTH_ID_PREFIX)
-      ? `YOUTH ACADEMY CALL-UP: ${club.name} promote 17-year-old ${pick.name} (${role}, OVR ${pick.ovr}) into the ${role} slot after ${want.name}'s season ban.`
-      : `SQUAD COVER: ${pick.name} drafted in from the bench for the ${role} slot after ${want.name}'s season ban.`;
-    state.log.unshift({ date: formatDate(state.date), text });
-    state.startingXI[i] = pick.id;
+  const problems = startingXIProblems(club, state.startingXI, state.formation);
+  if (problems.length > 0) {
+    throw new Error(
+      `Invalid Starting XI: ${problems.map((p) => `${p.name} (${p.slotPos}) ${p.reason}`).join(', ')}`,
+    );
   }
+  // Only the named 9-man bench is eligible to come on; reserves never see match minutes.
+  state.bench = refillBench(club.squad, state.startingXI, state.bench);
+  const playerPick = resolveXI(club, state.startingXI, state.formation, true, state.bench);
   const fixtures = fixturesForMatchday(state.league, state.matchday);
   const live: LiveMatch[] = [];
   let playerIndex = -1;
-  const mood = cityMoodOf(state.moodValue);
+  const mood = fansMoodOf(state.fansMood);
   for (let i = 0; i < fixtures.length; i++) {
     const f = fixtures[i];
     const home = teamById(state.league, f.homeId);
@@ -223,7 +254,7 @@ export function beginMatchday(state: SaveState, autoManage: boolean): MatchdaySe
         away,
         {
           playerClubId: isPlayerMatch ? state.clubId : null,
-          moodValue: state.moodValue,
+          fansMood: state.fansMood,
           preMood: mood,
           autoManage,
           venue: `${home.name} vs ${away.name}`,
@@ -256,10 +287,14 @@ export function finishMatchday(state: SaveState, session: MatchdaySession): void
   for (const m of session.live) {
     if (!m.finished) simToEnd(m);
   }
+  const played = new Set<string>();
   for (let i = 0; i < session.fixtures.length; i++) {
-    recordFixture(state.league, session.fixtures[i], session.live[i].home.score, session.live[i].away.score);
+    const m = session.live[i];
+    recordFixture(state.league, session.fixtures[i], m.home.score, m.away.score);
+    for (const p of m.home.played) played.add(p.id);
+    for (const p of m.away.played) played.add(p.id);
   }
-  concludeMatchday(state, session.fixtures[session.playerIndex]);
+  concludeMatchday(state, session.fixtures[session.playerIndex], played);
 }
 
 /** Instant sim: your match is played headless along with the other nine. */
@@ -272,6 +307,8 @@ export function simFullMatchday(state: SaveState): void {
 /** Fast-forwards every remaining matchday of the season, stopping on a verdict (relegation, survival or sacking). */
 export function simulateToSeasonEnd(state: SaveState): void {
   while (!state.verdict && state.matchday <= TOTAL_MATCHDAYS) {
+    // Stop the moment the Starting XI needs manual repair (new injury, suspension or ban).
+    if (startingXIProblems(currentClub(state), state.startingXI, state.formation).length > 0) break;
     simFullMatchday(state);
   }
 }
@@ -306,8 +343,26 @@ export function mathematicallySafe(state: SaveState): boolean {
   return dropZone.every((r) => me.pts > maxPossiblePoints(state, r.teamId));
 }
 
+/**
+ * True when staying up is mathematically impossible: even winning every remaining fixture cannot
+ * lift the club above all 17 clubs currently outside the drop zone. False once no matches remain.
+ */
+export function mathematicallyRelegated(state: SaveState): boolean {
+  const remaining = state.league.fixtures.filter(
+    (f) => !f.played && (f.homeId === state.clubId || f.awayId === state.clubId),
+  ).length;
+  if (remaining === 0) return false;
+  const sorted = sortTable(state.league.table);
+  const me = sorted.find((r) => r.teamId === state.clubId);
+  if (!me) return false;
+  const myMax = maxPossiblePoints(state, state.clubId);
+  const above = sorted.filter((r) => r.teamId !== state.clubId).slice(0, 17);
+  return above.length >= 17 && above.every((r) => r.pts > myMax);
+}
+
 export function permanenceChance(state: SaveState): number {
   if (mathematicallySafe(state)) return 100;
+  if (mathematicallyRelegated(state)) return 0;
   const club = currentClub(state);
   const safety = safetyMargin(state.league.table, state.clubId);
   const remaining = Math.max(0, TOTAL_MATCHDAYS - (state.matchday - 1));
@@ -366,7 +421,285 @@ export function sendToDoctor(state: SaveState, playerId: string): string {
   return text;
 }
 
-function concludeMatchday(state: SaveState, pf: Fixture): void {
+/** Training Camp paid sessions: recovery, spa and morale bonding, paid from the team budget. */
+export type CampSessionId = 'CRYO' | 'SPA' | 'DINNER';
+
+export interface CampSession {
+  id: CampSessionId;
+  label: string;
+  /** £k */
+  cost: number;
+  desc: string;
+  effect: string;
+}
+
+export const CAMP_SESSIONS: CampSession[] = [
+  {
+    id: 'CRYO',
+    label: 'Cryo / Physio Recovery',
+    cost: 100,
+    desc: 'Ice baths and physio tables for tired legs.',
+    effect: '+12 FIT to every fit player under 90 fitness.',
+  },
+  {
+    id: 'SPA',
+    label: 'Yoga & Mobility / Spa Day',
+    cost: 80,
+    desc: 'Low-impact mobility work and a sauna afternoon.',
+    effect: '+7 FIT and +3 MOR to the fit squad.',
+  },
+  {
+    id: 'DINNER',
+    label: 'Team Dinner & Bonding',
+    cost: 100,
+    desc: 'A night out for the whole squad and staff.',
+    effect: '+8 MOR to the squad.',
+  },
+];
+
+/**
+ * Books a paid Training Camp session: debits the budget, logs the ledger line under
+ * `recovery` and applies the boost to the manager's squad. When nobody in the squad would
+ * actually change, the session is not charged and nothing is written to the ledger.
+ */
+export function bookCampSession(state: SaveState, id: string): string {
+  const session = CAMP_SESSIONS.find((s) => s.id === id);
+  if (!session) return 'Unknown Training Camp session.';
+  const club = currentClub(state);
+  // Count who would actually change before charging: 0 qualifiers means no fee is taken.
+  let changed = 0;
+  for (const p of club.squad) {
+    if (session.id === 'CRYO') {
+      if (p.injuredWeeks > 0 || p.fitness >= 90) continue;
+    } else if (session.id === 'SPA') {
+      if (p.injuredWeeks > 0 || (p.fitness >= 100 && p.morale >= 100)) continue;
+    } else if (p.morale >= 100) {
+      continue;
+    }
+    changed++;
+  }
+  if (changed === 0) {
+    if (session.id === 'CRYO') {
+      return 'TRAINING CAMP: Cryo / physio recovery — nobody needed treatment. No charge taken.';
+    }
+    if (session.id === 'SPA') {
+      return 'TRAINING CAMP: Yoga, mobility and spa day — nobody needed treatment. No charge taken.';
+    }
+    return 'TRAINING CAMP: Team dinner and bonding — squad morale is already at maximum. No charge taken.';
+  }
+  if (state.budget < session.cost) {
+    return `${session.label} costs ${money(session.cost)} — you only have ${money(state.budget)}.`;
+  }
+  state.budget -= session.cost;
+  state.ledger.recovery += session.cost;
+  let text: string;
+  if (session.id === 'CRYO') {
+    for (const p of club.squad) {
+      if (p.injuredWeeks > 0 || p.fitness >= 90) continue;
+      p.fitness = Math.min(100, p.fitness + 12);
+    }
+    text = `TRAINING CAMP: Cryo / physio recovery — ${changed} tired player(s) topped up (+12 FIT).`;
+  } else if (session.id === 'SPA') {
+    for (const p of club.squad) {
+      if (p.injuredWeeks > 0) continue;
+      p.fitness = Math.min(100, p.fitness + 7);
+      p.morale = clamp(p.morale + 3, 0, 100);
+    }
+    text = `TRAINING CAMP: Yoga, mobility and spa day — ${changed} player(s) freshened up (+7 FIT, +3 MOR).`;
+  } else {
+    for (const p of club.squad) p.morale = clamp(p.morale + 8, 0, 100);
+    text = `TRAINING CAMP: Team dinner and bonding session — ${changed} player(s) in better spirits (+8 MOR).`;
+  }
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
+
+/**
+ * One-to-one physio for a single player: debits the budget, logs the ledger line under
+ * `recovery` and adds +18 FIT (clamped to 100). No charge when the player is already at
+ * full fitness or out injured.
+ */
+export function physioOne(state: SaveState, playerId: string): string {
+  const club = currentClub(state);
+  const p = club.squad.find((x) => x.id === playerId);
+  if (!p) return 'Player not found.';
+  if (p.injuredWeeks > 0) {
+    return `${p.name} is out injured — the physio table cannot shortcut that. No charge taken.`;
+  }
+  if (p.fitness >= 100) {
+    return `${p.name} is already at full fitness. No charge taken.`;
+  }
+  if (state.budget < PHYSIO_ONE_COST) {
+    return `A single-player physio session costs ${money(PHYSIO_ONE_COST)} — you only have ${money(state.budget)}.`;
+  }
+  state.budget -= PHYSIO_ONE_COST;
+  state.ledger.recovery += PHYSIO_ONE_COST;
+  const before = Math.round(p.fitness);
+  p.fitness = Math.min(100, p.fitness + 18);
+  const after = Math.round(p.fitness);
+  const text = `TRAINING CAMP: Individual physio — ${p.name} recovers from ${before} to ${after} FIT.`;
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
+
+/** Every full name already taken by a league player, free agent or academy prospect in the save. */
+function usedPlayerNames(state: SaveState): Set<string> {
+  const names = new Set<string>();
+  for (const t of state.league.teams) for (const p of t.squad) names.add(p.name);
+  if (Array.isArray(state.freeAgents)) for (const p of state.freeAgents) names.add(p.name);
+  if (Array.isArray(state.academy)) for (const p of state.academy) names.add(p.name);
+  return names;
+}
+
+/** Season tag every academy prospect id generated for `season` carries. */
+function academyPoolPrefix(season: string): string {
+  return `${YOUTH_ID_PREFIX}acad_${season.replace(/[^0-9]/g, '')}_`;
+}
+
+/**
+ * True when the persisted pool matches the current 10-prospect generator shape: at most
+ * ACADEMY_POOL_SIZE entries, each carrying this season's generated id prefix and a nationality.
+ * Legacy 5-prospect pools (and older nationality-less pools) fail this check and get re-rolled.
+ */
+function isCurrentAcademyPool(state: SaveState): boolean {
+  if (!Array.isArray(state.academy)) return false;
+  if (state.academy.length > ACADEMY_POOL_SIZE) return false;
+  const prefix = academyPoolPrefix(state.season);
+  return state.academy.every(
+    (p) =>
+      !!p &&
+      typeof p.id === 'string' &&
+      p.id.startsWith(prefix) &&
+      typeof p.nationality === 'string' &&
+      p.nationality.length > 0,
+  );
+}
+
+/**
+ * Season-start check for the club academy: rolls a fresh 10-prospect pool whenever the pool is
+ * missing, rolled for another season, or a legacy short pool. A current-season 10-prospect pool is
+ * preserved as-is (even after promotions) so reloads never re-roll a wonderkid.
+ */
+export function ensureAcademyPool(state: SaveState): void {
+  if (
+    state.academySeason === state.season &&
+    state.academyPoolSize === ACADEMY_POOL_SIZE &&
+    isCurrentAcademyPool(state)
+  ) {
+    return;
+  }
+  const club = currentClub(state);
+  const tag = `acad_${state.season.replace(/[^0-9]/g, '')}`;
+  const pool = useRng(state, (rng) => generateAcademyPool(rng, tag, usedPlayerNames(state)));
+  const taken = new Set(club.squad.map((p) => p.id));
+  for (const p of pool) {
+    let id = p.id;
+    let n = 0;
+    while (taken.has(id)) id = `${p.id}_${++n}`;
+    p.id = id;
+    taken.add(id);
+  }
+  state.academy = pool;
+  state.academySeason = state.season;
+  state.academyPoolSize = ACADEMY_POOL_SIZE;
+}
+
+/**
+ * Promotes an academy prospect into the senior squad on a formal youth contract: tags him with
+ * the ACADEMY flag, charges the OVR-scaled weekly salary (Salaries) plus the signing fee (Transfer
+ * fees) unless an emergency waiver covers it, and removes him from the season's pool so it cannot
+ * be re-rolled. While emergency academy waivers remain the signing fee is 0 and the counter drops
+ * by one — the salary always applies as normal.
+ */
+export function promoteAcademyProspect(state: SaveState, playerId: string): string {
+  const club = currentClub(state);
+  const pool = Array.isArray(state.academy) ? state.academy : [];
+  const prospect = pool.find((p) => p.id === playerId);
+  if (!prospect) return 'That academy prospect is no longer available.';
+  if (club.squad.some((p) => p.id === playerId)) return `${prospect.name} is already in your squad.`;
+  if (club.squad.length >= SQUAD_LIMIT) return squadFullText();
+  const waivers = academyWaiversRemaining(state);
+  const waived = waivers > 0;
+  const fee = waived ? 0 : academySigningFee(prospect.ovr);
+  const salary = academyWage(prospect.ovr);
+  if (fee + salary > state.budget) {
+    return `${prospect.name}'s youth contract costs ${money(fee)} signing fee plus ${money(salary)} salary — you only have ${money(state.budget)}.`;
+  }
+  state.academy = pool.filter((p) => p.id !== playerId);
+  state.budget -= fee + salary;
+  state.ledger.transferOut += fee;
+  state.ledger.wages += salary;
+  if (waived) state.freeAcademySigningsRemaining = waivers - 1;
+  prospect.fromAcademy = true;
+  // Manual promotion: never an automatic suspension call-up, so no ACADEMY CALL-UP post-it.
+  prospect.emergencyCallUp = false;
+  prospect.listed = false;
+  prospect.transferable = false;
+  prospect.freeAgent = false;
+  prospect.newSigningMatches = 0;
+  prospect.ovrBaseline = prospect.ovr;
+  prospect.wage = salary;
+  prospect.morale = Math.max(prospect.morale, 70);
+  prospect.fitness = Math.max(prospect.fitness, 85);
+  club.squad.push(prospect);
+  state.bench = refillBench(club.squad, state.startingXI, state.bench);
+  const feeText = waived ? 'signing fee waived (emergency waiver) plus' : `${money(fee)} signing fee plus`;
+  const text = `ACADEMY PROMOTION: ${prospect.name} (${prospect.age}yo, ${prospect.pos}, OVR ${prospect.ovr}) signs his first pro contract — ${feeText} ${money(salary)} salary.${
+    waived ? ` ${academyWaiversRemaining(state)} fee-free academy signing(s) left.` : ''
+  }`;
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
+
+/** Staged paid attribute purchases: attribute key -> number of +1 points to buy. */
+export type AttrPurchase = Partial<Record<AttrKey, number>>;
+
+/**
+ * Commits staged paid attribute training for one player: debits the team budget, logs the spend
+ * under the training ledger line, raises the purchased attributes (capped at 99) and recomputes
+ * OVR, value and wage. The baseline OVR is stamped on the first gain so the OVR delta tracker
+ * always has a starting point. Nothing is charged when no points are staged.
+ */
+export function applyAttributeTraining(state: SaveState, playerId: string, staged: AttrPurchase): string {
+  const club = currentClub(state);
+  const p = club.squad.find((x) => x.id === playerId);
+  if (!p) return 'Player not found.';
+  const allowed = trainingKeysFor(p.pos === 'GK');
+  const plan: { key: AttrKey; points: number }[] = [];
+  let total = 0;
+  for (const key of allowed) {
+    const want = Math.max(0, Math.trunc(staged[key] ?? 0));
+    if (want <= 0) continue;
+    const room = Math.max(0, 99 - p.attrs[key]);
+    const points = Math.min(want, room);
+    if (points > 0) {
+      plan.push({ key, points });
+      total += points;
+    }
+  }
+  if (total === 0) {
+    return `ATTRIBUTE TRAINING: no points staged for ${p.name}. No charge taken.`;
+  }
+  const cost = total * ATTR_POINT_COST;
+  if (state.budget < cost) {
+    return `Attribute training costs ${money(cost)} from the team budget — you only have ${money(state.budget)}.`;
+  }
+  state.budget -= cost;
+  state.ledger.training += cost;
+  if (p.ovrBaseline === undefined) p.ovrBaseline = p.ovr;
+  for (const item of plan) p.attrs[item.key] = clamp(p.attrs[item.key] + item.points, 20, 99);
+  p.ovr = calcOvr(p.pos, p.attrs);
+  p.value = calcValue(p.ovr, p.age);
+  p.wage = calcWage(p.value);
+  const summary = plan.map((item) => `+${item.points} ${ATTR_LABELS[item.key]}`).join(', ');
+  const text = `ATTRIBUTE TRAINING: ${p.name} ${summary} — ${money(cost)} from the team budget. OVR now ${p.ovr}.`;
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
+
+function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<string>): void {
+  // Season rollover: a changed season always rolls a fresh 10-prospect academy pool.
+  ensureAcademyPool(state);
   const rng = new RNG(state.rngState);
   const club = currentClub(state);
   const isHome = pf.homeId === state.clubId;
@@ -400,22 +733,22 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
   if (ga - gf >= 3) trust -= 4;
   state.boardTrust = clamp(state.boardTrust + trust, 0, 100);
 
-  // City mood: the streets react harder to home defeats.
-  let mood = res === 'W' ? -12 : res === 'D' ? 1 : 13;
-  if (ga - gf >= 3) mood += 6;
-  if (!isHome && res === 'W') mood -= 4;
-  if (isHome && res === 'D') mood += 3;
-  // The table tempers the streets: a cushion above the drop settles nerves.
+  // Fans mood: the terraces react harder to home defeats.
+  let mood = res === 'W' ? 12 : res === 'D' ? -1 : -13;
+  if (ga - gf >= 3) mood -= 6;
+  if (!isHome && res === 'W') mood += 4;
+  if (isHome && res === 'D') mood -= 3;
+  // The table tempers the terraces: a cushion above the drop settles nerves.
   const safety = safetyMargin(state.league.table, state.clubId);
-  if (safety >= 8) mood -= 5;
-  else if (safety >= 4) mood -= 3;
-  else if (safety >= 1) mood -= 1;
-  else if (safety <= -4) mood += 2;
-  let nextMood = clamp(state.moodValue + mood, 0, 100);
+  if (safety >= 8) mood += 5;
+  else if (safety >= 4) mood += 3;
+  else if (safety >= 1) mood += 1;
+  else if (safety <= -4) mood -= 2;
+  let nextMood = clamp(state.fansMood + mood, 0, 100);
   // Safely clear of the drop zone can never read as TENSE or worse.
-  if (safety >= 10) nextMood = Math.min(nextMood, 19);
-  else if (safety >= 4) nextMood = Math.min(nextMood, 44);
-  state.moodValue = nextMood;
+  if (safety >= 10) nextMood = Math.max(nextMood, 81);
+  else if (safety >= 4) nextMood = Math.max(nextMood, 56);
+  state.fansMood = nextMood;
 
   // Dressing-room morale follows results.
   const moraleDelta = res === 'W' ? 5 : res === 'D' ? 1 : -5;
@@ -428,17 +761,17 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
   for (const line of applyWeeklyTraining(state, rng)) {
     state.log.unshift({ date: formatDate(state.date), text: line });
   }
-  recoverSquads(state.league.teams, rng);
+  recoverSquads(state.league.teams, rng, playedIds);
 
   rollDrama(state, rng);
 
-  // Season-long bans always bring a youth academy player into the squad in that exact position.
-  for (const call of ensureAcademyCoverForBans(club)) {
-    const kid = call.player;
-    state.log.unshift({
-      date: formatDate(state.date),
-      text: `YOUTH ACADEMY CALL-UP: ${kid.name} (${kid.age}yo, ${kid.pos}, OVR ${kid.ovr}) joins the squad in place of season-banned ${call.bannedName}.`,
-    });
+  // Season-long bans no longer bulk-add academy prospects: once per season the board grants three
+  // emergency fee-free academy signings instead, surfaced with a clear notice.
+  const hasSeasonBan = club.squad.some((p) => p.suspendedUntilSeasonEnd);
+  if (hasSeasonBan && state.emergencyWaiverSeason !== state.season) {
+    state.emergencyWaiverSeason = state.season;
+    state.freeAcademySigningsRemaining = EMERGENCY_ACADEMY_WAIVERS;
+    state.log.unshift({ date: formatDate(state.date), text: EMERGENCY_ACADEMY_WAIVER_NOTICE });
   }
 
   // Calendar: advance, open/close the January window, roll AI bids.
@@ -464,7 +797,10 @@ function concludeMatchday(state: SaveState, pf: Fixture): void {
     }
   }
 
-  if (state.boardTrust <= 0 && !state.verdict) sackManager(state);
+  if (!state.verdict) {
+    if (state.boardTrust <= 0) sackManager(state, 'BOARD');
+    else if (state.fansMood <= 0) sackManager(state, 'FANS');
+  }
   state.rngState = rng.state;
 }
 
@@ -477,6 +813,8 @@ function recordLine(state: SaveState, res: ResultKind): number {
 }
 
 function finalizeSeason(state: SaveState): void {
+  // Season-end check: keep the academy pool aligned with the season being rolled over.
+  ensureAcademyPool(state);
   const table = sortTable(state.league.table);
   const pos = positionOf(table, state.clubId);
   const row = rowOf(table, state.clubId);
@@ -525,13 +863,17 @@ function finalizeSeason(state: SaveState): void {
   state.verdict = verdict;
 }
 
-function sackManager(state: SaveState): void {
+function sackManager(state: SaveState, cause: 'BOARD' | 'FANS'): void {
   const table = sortTable(state.league.table);
   const pos = positionOf(table, state.clubId);
   const row = rowOf(table, state.clubId);
   const wins = recordLine(state, 'W');
   const draws = recordLine(state, 'D');
   const losses = recordLine(state, 'L');
+  const reason =
+    cause === 'FANS'
+      ? 'Fans Mood hit 0%. The terraces turned and the chairman called you in at 8am to clear your desk.'
+      : 'Board Trust hit 0%. The chairman called you in at 8am and told you to clear your desk.';
   state.verdict = {
     outcome: 'LOSE',
     sacked: true,
@@ -539,7 +881,7 @@ function sackManager(state: SaveState): void {
     points: row.pts,
     title: 'SACKED',
     lines: [
-      'Board Trust hit 0%. The chairman called you in at 8am and told you to clear your desk.',
+      reason,
       `You leave ${currentClub(state).name} ${ordinal(pos)} on ${row.pts} points after ${state.history.length} matches.`,
       `Your record: ${wins}W ${draws}D ${losses}L.`,
       'The relegation fight goes on without you.',
@@ -580,6 +922,9 @@ function normaliseAcademyFlags(state: SaveState): void {
     for (const p of squad) {
       const legacy = (p as Player & { youthAcademy?: boolean }).youthAcademy === true;
       p.fromAcademy = p.fromAcademy === true || legacy || p.id.startsWith(YOUTH_ID_PREFIX);
+      // Automatic suspension call-ups use the `youth_t<team>_<n>` ids; academy-pool promotions
+      // (`youth_acad_...`) are manual and never raise the ACADEMY CALL-UP alert.
+      p.emergencyCallUp = p.emergencyCallUp === true || (p.fromAcademy && /^youth_t\d+_\d+$/.test(p.id));
     }
   }
 }
@@ -599,13 +944,44 @@ function normaliseNewSigningFlags(state: SaveState): void {
 }
 
 /**
+ * Older v10 saves predate the released-player blacklist flag: normalise it to a strict boolean
+ * (false when absent) rather than dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseBlacklistFlags(state: SaveState): void {
+  const squads = state.league.teams.map((t) => t.squad).concat([state.freeAgents]);
+  for (const squad of squads) {
+    for (const p of squad) {
+      p.blacklisted = p.blacklisted === true;
+    }
+  }
+}
+
+/**
  * Older v10 saves predate the `fines` ledger counter: default it to 0 rather than dropping the
  * save or bumping SAVE_VERSION.
  */
 function normaliseLedger(state: SaveState): void {
   const ledger = state.ledger as MoneyLedger & { other?: unknown };
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  ledger.transferIn = num(ledger.transferIn);
+  // Youth academy signing fees land here; older v10 saves may lack a clean number.
+  ledger.transferOut = num(ledger.transferOut);
+  ledger.wages = num(ledger.wages);
+  ledger.doctor = num(ledger.doctor);
   const v = ledger.fines as number | undefined;
   ledger.fines = typeof v === 'number' && Number.isFinite(v) ? v : 0;
+  // Older v10 saves predate the Training Camp recovery ledger line: default it to 0.
+  const recovery = ledger.recovery as number | undefined;
+  ledger.recovery = typeof recovery === 'number' && Number.isFinite(recovery) ? recovery : 0;
+  // Older v10 saves predate the staged attribute training ledger line: default it to 0.
+  const training = ledger.training as number | undefined;
+  ledger.training = typeof training === 'number' && Number.isFinite(training) ? training : 0;
+  // Older v10 saves predate bought extra team training points: default the ledger line to 0.
+  const trainingPoints = ledger.trainingPoints as number | undefined;
+  ledger.trainingPoints = typeof trainingPoints === 'number' && Number.isFinite(trainingPoints) ? trainingPoints : 0;
+  // Older v10 saves predate the release penalty ledger line: default it to 0.
+  const releasePenalty = ledger.releasePenalty as number | undefined;
+  ledger.releasePenalty = typeof releasePenalty === 'number' && Number.isFinite(releasePenalty) ? releasePenalty : 0;
   const extra = ledger.extraBudget as number | undefined;
   if (typeof extra === 'number' && Number.isFinite(extra)) {
     ledger.extraBudget = extra;
@@ -621,9 +997,139 @@ function normaliseLedger(state: SaveState): void {
  * Older v10 saves predate the `freeAgentSignings` window counter: default it to 0 rather than
  * dropping the save or bumping SAVE_VERSION.
  */
+/**
+ * Older v10 saves predate the `ovrBaseline` training tracker: default each player's baseline to
+ * his current OVR (zero delta) rather than dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseOvrBaseline(state: SaveState): void {
+  const squads = state.league.teams.map((t) => t.squad).concat([state.freeAgents]);
+  for (const squad of squads) {
+    for (const p of squad) {
+      const v = p.ovrBaseline;
+      p.ovrBaseline = typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : p.ovr;
+    }
+  }
+}
+
 function normaliseFreeAgentSignings(state: SaveState): void {
   const v = state.freeAgentSignings;
   state.freeAgentSignings = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+}
+
+/**
+ * Older v10 saves predate the emergency academy waiver fields: accept either
+ * `freeAcademySigningsRemaining` or the legacy `emergencyAcademyWaivers` alias, defaulting to 0.
+ */
+function normaliseEmergencyAcademyWaivers(state: SaveState): void {
+  const legacy = state as SaveState & { emergencyAcademyWaivers?: unknown };
+  const raw = state.freeAcademySigningsRemaining ?? legacy.emergencyAcademyWaivers;
+  state.freeAcademySigningsRemaining =
+    typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  if ('emergencyAcademyWaivers' in legacy) delete legacy.emergencyAcademyWaivers;
+  const season = state.emergencyWaiverSeason as string | null | undefined;
+  state.emergencyWaiverSeason = typeof season === 'string' ? season : null;
+}
+
+/**
+ * Older v10 saves carry the original 3 individual programmes: pad or trim the persisted list to
+ * the current MAX_INDIVIDUAL_PROGRAMS rather than dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseTraining(state: SaveState): void {
+  const fresh = emptyTraining();
+  const raw = state.training as SaveState['training'] | undefined;
+  if (!raw || typeof raw !== 'object') {
+    state.training = fresh;
+    return;
+  }
+  // Trim older 10-programme lists to 3, keeping the first entries intact; pad missing slots.
+  const individuals = (
+    Array.isArray(raw.individuals) ? raw.individuals.slice(0, MAX_INDIVIDUAL_PROGRAMS) : []
+  ).map((prog, i) => {
+    const fallback = fresh.individuals[i];
+    const progress = prog?.progress;
+    return {
+      playerId: typeof prog?.playerId === 'string' ? prog.playerId : null,
+      attrA: prog?.attrA ?? fallback.attrA,
+      attrB: prog?.attrB ?? fallback.attrB,
+      progress: typeof progress === 'number' && Number.isFinite(progress) ? progress : 0,
+    };
+  });
+  while (individuals.length < MAX_INDIVIDUAL_PROGRAMS) {
+    individuals.push({ ...fresh.individuals[individuals.length] });
+  }
+  raw.individuals = individuals;
+  state.training = raw;
+}
+
+/**
+ * Older v10 saves predate the optional extra training point counter: default it to 0 (base 10-point
+ * pool) rather than dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseExtraTrainingPoints(state: SaveState): void {
+  const v = state.extraTrainingPointsBought;
+  state.extraTrainingPointsBought = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+}
+
+/**
+ * Older v10 saves predate the season academy pool: keep a current-season 10-prospect pool as-is and
+ * roll when the season has none yet, so reloads can never re-roll a wonderkid. Legacy 5-prospect or
+ * nationality-less pools are upgraded to the current 10-prospect pool.
+ */
+function normaliseAcademyPool(state: SaveState): void {
+  const pool = state.academy as Player[] | undefined;
+  state.academy = Array.isArray(pool)
+    ? pool.filter((p): p is Player => !!p && typeof p.id === 'string' && typeof p.ovr === 'number')
+    : [];
+  const season = state.academySeason as string | undefined;
+  state.academySeason = typeof season === 'string' ? season : '';
+  const size = state.academyPoolSize as number | undefined;
+  state.academyPoolSize = typeof size === 'number' && Number.isFinite(size) ? Math.trunc(size) : undefined;
+  ensureAcademyPool(state);
+}
+
+/**
+ * Older v10 saves predate the 11/9 bench split: sanitise a persisted bench (squad members only,
+ * never a starter, max 9) or seed the first 9 available non-XI players so reserves start at zero.
+ */
+function normaliseBench(state: SaveState): void {
+  const club = state.league.teams.find((t) => t.id === state.clubId);
+  if (!club) return;
+  const raw = state.bench as unknown;
+  if (Array.isArray(raw)) {
+    state.bench = refillBench(club.squad, state.startingXI, raw);
+    return;
+  }
+  const seeded = resolveXI(club, state.startingXI, state.formation).bench.map((p) => p.id);
+  state.bench = refillBench(club.squad, state.startingXI, seeded);
+}
+
+/**
+ * Older v10 saves stored the terrace temperature in `moodValue` (0 = calm, 100 = boiling); migrate it
+ * to the 0-100 `fansMood` scale (100 = calm, 0 = boiling) rather than dropping the save or bumping
+ * SAVE_VERSION.
+ */
+function normaliseFansMood(state: SaveState): void {
+  const legacy = state as SaveState & { moodValue?: unknown };
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const current = num(legacy.fansMood);
+  const old = num(legacy.moodValue);
+  const raw = current !== null ? current : old !== null ? 100 - old : 70;
+  state.fansMood = clamp(Math.round(raw), 0, 100);
+  if ('moodValue' in legacy) delete legacy.moodValue;
+}
+
+/** Older v10 saves predate academy nationality: keep it a clean optional code, never a stray value. */
+function normaliseNationalities(state: SaveState): void {
+  const squads = state.league.teams.map((t) => t.squad).concat([state.freeAgents], [state.academy]);
+  for (const squad of squads) {
+    for (const p of squad) {
+      if (p.nationality === undefined) continue;
+      p.nationality =
+        typeof p.nationality === 'string' && p.nationality.trim().length > 0
+          ? p.nationality.trim().toUpperCase()
+          : undefined;
+    }
+  }
 }
 
 export function loadGame(): SaveState | null {
@@ -641,10 +1147,19 @@ export function loadGame(): SaveState | null {
     // Older v10 saves predate the Overview scandal alert; normalise rather than drop the save.
     parsed.scandalAlert = parsed.scandalAlert ?? null;
     if (!positionsValid(parsed)) return null;
+    normaliseFansMood(parsed);
     normaliseAcademyFlags(parsed);
     normaliseNewSigningFlags(parsed);
+    normaliseBlacklistFlags(parsed);
+    normaliseOvrBaseline(parsed);
     normaliseLedger(parsed);
     normaliseFreeAgentSignings(parsed);
+    normaliseEmergencyAcademyWaivers(parsed);
+    normaliseTraining(parsed);
+    normaliseExtraTrainingPoints(parsed);
+    normaliseAcademyPool(parsed);
+    normaliseNationalities(parsed);
+    normaliseBench(parsed);
     return parsed;
   } catch (err) {
     console.error('RCL98 save could not be read', err);

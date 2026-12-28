@@ -6,7 +6,7 @@ export type PosLine = 'GK' | 'DEF' | 'MID' | 'ATT';
 export type FormArrow = '↑' | '↗' | '→' | '↘' | '↓';
 export type Mentality = 'DEFEND' | 'BALANCED' | 'ATTACK';
 export type Formation = '4-4-2' | '4-3-3' | '4-5-1' | '5-3-2';
-export type CityMood = 'CALM' | 'RESTLESS' | 'TENSE' | 'HOSTILE' | 'BOILING';
+export type FansMood = 'CALM' | 'RESTLESS' | 'TENSE' | 'HOSTILE' | 'BOILING';
 export type Tier = 'CONTENDER' | 'MID' | 'SCRAPPER';
 export type AttrKey =
   | 'pace'
@@ -50,6 +50,8 @@ export interface Player {
   age: number;
   /** True base overall skill (weighted attributes). Never altered by form, fitness or mood — only by generation and completed training. */
   ovr: number;
+  /** OVR when the manager's run began (or when the player first trained): baseline for the Training Camp OVR delta tracker. */
+  ovrBaseline?: number;
   attrs: Attrs;
   /** 0-100. Depletes during matches, recovers weekly. */
   fitness: number;
@@ -80,8 +82,14 @@ export interface Player {
   freeAgent: boolean;
   /** Youth academy call-up: promoted into the squad after a season-long ban. */
   fromAcademy: boolean;
+  /** Automatic/emergency suspension call-up (never a manual academy promotion). */
+  emergencyCallUp?: boolean;
   /** NEW signing badge: matchdays remaining before it expires. 0 or absent = not a recent signing. */
   newSigningMatches?: number;
+  /** Released by the manager's club: blacklisted and barred from re-signing as a free agent. */
+  blacklisted?: boolean;
+  /** Academy prospects only: nationality, rendered exclusively in the ACADEMY — YOUTH PROSPECTS table. */
+  nationality?: string;
 }
 
 export interface Team {
@@ -229,6 +237,14 @@ export interface MoneyLedger {
   wages: number;
   /** Specialist doctor fees (Medical Bay and dressing-room events). */
   doctor: number;
+  /** Training Camp paid sessions (recovery, spa and morale bonding). */
+  recovery: number;
+  /** Paid staged attribute training from the Training Camp attribute bench. */
+  training: number;
+  /** Extra team training points bought at the Training Camp (permanent for the run). */
+  trainingPoints: number;
+  /** 10% release penalties paid when a player is released to the free agents pool. */
+  releasePenalty: number;
   /** President / board extra-budget grants. */
   extraBudget: number;
 }
@@ -260,13 +276,17 @@ export interface SaveState {
   initialBudget: number;
   ledger: MoneyLedger;
   boardTrust: number;
-  /** 0 = calm, 100 = boiling. */
-  moodValue: number;
+  /** 0 = boiling (sacked), 100 = calm. */
+  fansMood: number;
   formation: Formation;
   /** Player ids in formation-slot order. `null` = let the assistant fill that slot. */
   startingXI: (string | null)[];
+  /** Player ids on the substitutes' bench (max 9), in bench order. Disjoint from startingXI; everyone else is a reserve. */
+  bench: string[];
   mentality: Mentality;
   training: TrainingState;
+  /** Extra team training points bought for the rest of the run (optional; normalised to 0 in loadGame). */
+  extraTrainingPointsBought?: number;
   offers: IncomingOffer[];
   pendingDrama: PendingDrama | null;
   dramaCooldown: number;
@@ -287,10 +307,20 @@ export interface SaveState {
   history: MatchHistoryEntry[];
   /** Club ids that have blacklisted the manager for the rest of the season after a lowball. */
   blockedClubs: string[];
+  /** Season's youth academy prospect pool (10 per season; promoted prospects leave the pool). */
+  academy: Player[];
+  /** Season the current academy pool was rolled for; re-rolled only when the season changes. */
+  academySeason: string;
+  /** Pool size rolled for `academySeason`; optional and normalised in loadGame (legacy saves lack it). */
+  academyPoolSize?: number;
   /** Append-only ledger of completed moves in this window; moved players are locked for the window. */
   transferLog: TransferRecord[];
   /** Free-agent signings completed in the current transfer window (capped; resets when a new window opens). */
   freeAgentSignings: number;
+  /** Emergency academy waivers left: fee-free academy signings granted after a season-ban emergency. */
+  freeAcademySigningsRemaining?: number;
+  /** Season in which the emergency academy waiver grant already fired (idempotency guard). */
+  emergencyWaiverSeason?: string | null;
 }
 
 // ---------------------------------------------------------------- live match
@@ -307,7 +337,7 @@ export interface LiveSide {
   subsUsed: number;
   score: number;
   isPlayer: boolean;
-  /** City-mood pressure applied to low-nerves players (only for the player's club). */
+  /** Fans-mood pressure applied to low-nerves players (only for the player's club). */
   pressure: number;
   played: Player[];
 }
@@ -323,7 +353,7 @@ export interface LiveMatch {
   ballX: number;
   ballY: number;
   momentum: number;
-  preMood: CityMood;
+  preMood: FansMood;
   autoManage: boolean;
   /** Optional label, used by the player's match commentary header. */
   venue: string;

@@ -1,6 +1,5 @@
 import type {
   AttrKey,
-  CityMood,
   Formation,
   LiveMatch,
   LiveSide,
@@ -15,44 +14,57 @@ import type {
 } from '../engine/types';
 import { formatDate } from '../engine/dates';
 import {
+  ATTR_POINT_COST,
+  CAMP_SESSIONS,
   DOCTOR_COST,
+  PHYSIO_ONE_COST,
+  applyAttributeTraining,
   beginMatchday,
-  cityMoodOf,
+  bookCampSession,
+  fansMoodOf,
   clearSave,
   createGame,
   currentClub,
   finishMatchday,
   isWindowOpen,
   loadGame,
+  mathematicallyRelegated,
   ordinal,
   permanenceChance,
+  physioOne,
   playerFixtureOf,
   pointsToSafety,
+  promoteAcademyProspect,
   saveGame,
   sendToDoctor,
   simulateToSeasonEnd,
   tickSession,
   TOTAL_MATCHDAYS,
 } from '../engine/game';
-import { completedMatchdays, fixturesForMatchday, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
+import { completedMatchdays, fixturesForMatchday, leagueTopAssists, leagueTopScorers, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
 import {
+  BENCH_SIZE,
   FORMATIONS,
-  FORMATION_BLURB,
   FORMATION_LAYOUT,
-  MENTALITIES,
-  MENTALITY_BLURB,
   assistantSwaps,
   fitPenalty,
   posFit,
+  refillBench,
   remapStartingXI,
+  replaceBenchSeat,
   resolveXI,
   setLiveMentality,
   slotOvr,
+  startingXIProblems,
   xiSummary,
 } from '../engine/matchSim';
 import {
+  EMERGENCY_ACADEMY_WAIVER_NOTICE,
   FREE_AGENT_WINDOW_CAP,
+  RELEASE_PENALTY_RATE,
+  SQUAD_LIMIT,
   acceptOffer,
+  academyWaiversRemaining,
   askingPrice,
   bidForPlayer,
   completeTerms,
@@ -67,8 +79,11 @@ import {
   negotiateWage,
   refusesToJoin,
   rejectOffer,
+  releasePenalty,
   releasePlayer,
+  releasedBlacklistText,
   signFreeAgent,
+  squadFullText,
   targetInfo,
   toggleTransferable,
   transferSalary,
@@ -78,15 +93,19 @@ import {
 } from '../engine/transfers';
 import {
   ATTR_LABELS,
+  EXTRA_TRAINING_POINT_COST,
+  MAX_INDIVIDUAL_PROGRAMS,
   TEAM_FOCUSES,
-  TEAM_TRAINING_POINTS,
   allocateTeamPoints,
+  buyExtraTrainingPoint,
+  individualCandidatePool,
   pointsCommitted,
   setIndividualAttr,
   setIndividualPlayer,
+  teamTrainingCap,
   trainingKeysFor,
 } from '../engine/training';
-import { POS_ORDER, presidentBriefing } from '../engine/generator';
+import { POS_ORDER, academySigningFee, academyWage, calcOvr, presidentBriefing } from '../engine/generator';
 import { RNG, mixSeed } from '../engine/rng';
 import { currentDrama, resolveDrama } from '../engine/drama';
 import { renderMatchView } from './matchView';
@@ -94,33 +113,6 @@ import { boothLines, routineBoothLine, type BoothLine } from './cams';
 
 type TabKey = 'overview' | 'squad' | 'league' | 'transfers' | 'training';
 type IconKind = 'info' | 'warn' | 'error';
-
-interface DialogButton {
-  label: string;
-  action: string;
-}
-
-type DialogState =
-  | { kind: 'msg'; title: string; icon: IconKind; body: string; buttons: DialogButton[] }
-  | { kind: 'deadline' }
-  | { kind: 'drama' }
-  | { kind: 'verdict' }
-  | { kind: 'newrun' }
-  | { kind: 'offer' }
-  | { kind: 'makeoffer'; playerId: string; name: string; value: number }
-  | { kind: 'counteroffer'; offerId: string; playerId: string; name: string; value: number; currentFee: number }
-  | {
-      kind: 'terms';
-      playerId: string;
-      name: string;
-      fee: number;
-      /** Salary the agent originally demanded on this step. */
-      baseSalary: number;
-      /** Agent's current demand (moves if he counters a wage offer). */
-      salary: number;
-      /** Agent response line after a wage counter, or empty. */
-      note: string;
-    };
 
 type AssistStatus = 'ACCEPTED' | 'REJECTED' | 'APPLIED';
 
@@ -141,6 +133,34 @@ interface AssistShown {
   inId: string;
 }
 
+interface DialogButton {
+  label: string;
+  action: string;
+}
+
+type DialogState =
+  | { kind: 'msg'; title: string; icon: IconKind; body: string; buttons: DialogButton[] }
+  | { kind: 'deadline' }
+  | { kind: 'drama' }
+  | { kind: 'verdict' }
+  | { kind: 'newrun' }
+  | { kind: 'offer' }
+  | { kind: 'makeoffer'; playerId: string; name: string; value: number }
+  | { kind: 'release'; playerId: string; name: string; value: number }
+  | { kind: 'counteroffer'; offerId: string; playerId: string; name: string; value: number; currentFee: number }
+  | {
+      kind: 'terms';
+      playerId: string;
+      name: string;
+      fee: number;
+      /** Salary the agent originally demanded on this step. */
+      baseSalary: number;
+      /** Agent's current demand (moves if he counters a wage offer). */
+      salary: number;
+      /** Agent response line after a wage counter, or empty. */
+      note: string;
+    };
+
 interface Ui {
   tab: TabKey;
   session: MatchdaySession | null;
@@ -154,9 +174,9 @@ interface Ui {
   selSlot: number | null;
   /** Bench player staged for a swap; the highlighted slot completes it when clicked. */
   benchSel: string | null;
-  /** Assistant suggestions resolved this matchweek, kept visible with a status badge. */
+  /** Advisory suggestions resolved this matchweek, kept visible with a status badge. */
   assistLog: AssistEntry[];
-  /** Assistant tips rendered as pending last time, so vanished ones can show APPLIED. */
+  /** Advisory tips rendered as pending last time, so vanished ones can show APPLIED. */
   assistShown: AssistShown[];
   /** End-of-season verdict dismissed so the manager can keep browsing. */
   verdictSeen: boolean;
@@ -171,16 +191,26 @@ interface Ui {
   deadlineSeen: boolean;
   /** Scandal ruling banner on the Overview tab acknowledged this session. */
   scandalSeen: boolean;
-  /** Starting transfer budget unmasked on the welcome letter for this roll. */
+  /** Starting team budget unmasked on the welcome letter for this roll. */
   budgetRevealed: boolean;
+  /** Contract signed: the footer budget readout stays masked until the offer is accepted. */
+  offerAccepted: boolean;
   /** Manager has opened the Training tab this run. */
   trainingVisited: boolean;
-  /** Assistant Manager training reminder dismissed this run. */
-  trainingReminderIgnored: boolean;
-  /** Signature of the LINE-UP NOTES the manager closed this session (new notes reopen it). */
-  lineupNotesClosed: string;
+  /** Post-it alert keys the manager dismissed, scoped `${season}|${matchday}|${id}` so a new matchday re-arms them. */
+  postItDismissed: string[];
   /** Signature of the FREE-AGENT LIMIT alert the manager closed (count or window change reopens it). */
   freeCapAlertClosed: string;
+  /** Signature of the SQUAD FULL alert the manager closed (squad size or window change reopens it). */
+  squadFullAlertClosed: string;
+  /** Player picked in the single-player physio dropdown (id or empty). */
+  physioSel: string;
+  /** Player picked in the staged attribute-training bench (id or null). */
+  attrPlayerId: string | null;
+  /** Staged attribute purchases awaiting APPLY (never written to the save until committed). */
+  attrStaged: Partial<Record<AttrKey, number>>;
+  /** Staged extra team training points awaiting CONFIRM (UI only until committed). */
+  tpStaged: number;
 }
 
 let state: SaveState;
@@ -194,7 +224,7 @@ function freshUi(): Ui {
     paused: false,
     speed: 1,
     dialog: null,
-    filter: { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'value', dir: 'desc', tacticOnly: false, listedOnly: false },
+    filter: { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'ovr', dir: 'desc', tacticOnly: false, listedOnly: false },
     targetId: null,
     selSlot: null,
     benchSel: null,
@@ -211,10 +241,15 @@ function freshUi(): Ui {
     deadlineSeen: false,
     scandalSeen: false,
     budgetRevealed: false,
+    offerAccepted: false,
     trainingVisited: false,
-    trainingReminderIgnored: false,
-    lineupNotesClosed: '',
+    postItDismissed: [],
     freeCapAlertClosed: '',
+    squadFullAlertClosed: '',
+    physioSel: '',
+    attrPlayerId: null,
+    attrStaged: {},
+    tpStaged: 0,
   };
 }
 
@@ -231,6 +266,7 @@ export function boot(el: HTMLElement): void {
   const loaded = loadGame();
   state = loaded ?? createGame(defaultSeed());
   ui = freshUi();
+  ui.offerAccepted = loaded !== null;
   rootEl.addEventListener('click', onClick);
   rootEl.addEventListener('change', onChange);
   rootEl.addEventListener('input', onInput);
@@ -292,7 +328,7 @@ function tabsHtml(): string {
     { key: 'squad', label: 'Squad & Tactics' },
     { key: 'league', label: 'League' },
     { key: 'transfers', label: 'Transfers' },
-    { key: 'training', label: 'Training' },
+    { key: 'training', label: 'Training Camp' },
   ];
   const locked = ui.session !== null ? 'disabled' : '';
   return tabs
@@ -308,13 +344,16 @@ function statusBarHtml(): string {
   const pts = pointsToSafety(state);
   const ptsText = `${pts > 0 ? '+' : ''}${pts} PTS`;
   const md = state.matchday > 38 ? 'MD 38/38' : `MD ${state.matchday}/38`;
+  const squad = currentClub(state).squad;
+  const avgAge = squad.length > 0 ? (squad.reduce((sum, p) => sum + p.age, 0) / squad.length).toFixed(1) : '—';
   return [
-    `<span class="status-cell">${formatDate(state.date)}</span>`,
+    `<span class="status-cell">Date: ${formatDate(state.date)}</span>`,
     `<span class="status-cell">${md}</span>`,
-    `<span class="status-cell">${ptsText}</span>`,
-    `<span class="status-cell">${money(state.budget)}</span>`,
-    `<span class="status-cell">CITY MOOD: ${cityMoodOf(state.moodValue)}</span>`,
-    `<span class="status-cell">BOARD TRUST: ${state.boardTrust}%</span>`,
+    `<span class="status-cell" title="Points to 17th place">Safety gap: ${ptsText}</span>`,
+    `<span class="status-cell" title="Average age of your current squad">Squad avg age: ${avgAge}</span>`,
+    `<span class="status-cell">Available budget: ${ui.offerAccepted ? money(state.budget) : '?'}</span>`,
+    `<span class="status-cell">Fans mood: ${fansMoodOf(state.fansMood)}</span>`,
+    `<span class="status-cell">Board trust: ${state.boardTrust}%</span>`,
   ].join('');
 }
 
@@ -343,22 +382,17 @@ function contentHtml(): string {
   }
 }
 
-function meterHtml(label: string, value: number, color: string, text: string): string {
+type MeterTone = 'meter-good' | 'meter-warn' | 'meter-bad';
+
+/** Shared colour semantics for every Overview meter: left-to-right low/bad -> high/good. */
+function meterTone(pct: number): MeterTone {
+  return pct >= 60 ? 'meter-good' : pct >= 35 ? 'meter-warn' : 'meter-bad';
+}
+
+function meterHtml(label: string, value: number, text: string): string {
   const pct = Math.max(0, Math.min(100, value));
   return `<div class="bar-label"><span>${label}</span><span class="mono">${text}</span></div>
-    <div class="meter"><div class="meter-fill" style="width:${pct}%;background:${color}"></div></div>`;
-}
-
-function moodColor(mood: CityMood): string {
-  if (mood === 'CALM') return '#008000';
-  if (mood === 'RESTLESS') return '#808000';
-  if (mood === 'TENSE') return '#c08000';
-  if (mood === 'HOSTILE') return '#c00000';
-  return '#ff0000';
-}
-
-function trustColor(v: number): string {
-  return v < 25 ? '#c00000' : v < 50 ? '#c08000' : '#000080';
+    <div class="meter"><div class="meter-fill ${meterTone(pct)}" style="width:${pct}%"></div></div>`;
 }
 
 function signedMoney(k: number): string {
@@ -369,31 +403,41 @@ function signedMoney(k: number): string {
 /** Cumulative budget movements since the takeover, reconciled against the live budget. */
 function ledgerHtml(): string {
   const l = state.ledger;
-  const net = l.transferIn + l.fines + l.extraBudget - l.transferOut - l.wages - l.doctor;
+  const net =
+    state.initialBudget +
+    l.transferIn +
+    l.fines +
+    l.extraBudget -
+    l.transferOut -
+    l.wages -
+    l.doctor -
+    l.recovery -
+    l.training -
+    l.trainingPoints -
+    l.releasePenalty;
   const section = (label: string): string =>
     `<tr class="ledger-section"><td colspan="2">${label}</td></tr>`;
   const row = (label: string, amount: number, cls = ''): string =>
     `<tr class="${cls}"><td>${label}</td><td class="num">${signedMoney(amount)}</td></tr>`;
   return `<table class="grid ledger-table"><thead><tr><th>ITEM</th><th class="num">AMOUNT</th></tr></thead><tbody>
     ${section('MONEY IN')}
+    ${row('Starting budget', state.initialBudget)}
     ${row('Sales', l.transferIn)}
     ${row('Fines', l.fines)}
-    ${row('Extra budget', l.extraBudget)}
+    ${row('Extra team budget', l.extraBudget)}
     ${section('MONEY OUT')}
     ${row('Transfer fees', -l.transferOut)}
     ${row('Salaries', -l.wages)}
     ${row('Specialist/Doctor', -l.doctor)}
+    ${row('Recovery & Camp', -l.recovery)}
+    ${row('Attribute training', -l.training)}
+    ${row('Extra training points', -l.trainingPoints)}
+    ${row('Release penalties', -l.releasePenalty)}
     ${row('NET BALANCE', net, 'ledger-net')}
-    <tr><td>BUDGET — STARTED ${money(state.startBudget)}</td><td class="num"><b>${money(state.budget)}</b></td></tr>
   </tbody></table>`;
 }
 
 // ------------------------------------------------------------------ tabs
-
-function formChipsHtml(): string {
-  if (state.form.length === 0) return '<span class="muted">—</span>';
-  return state.form.map((r) => `<span class="form-chip form-${r.toLowerCase()}">${r}</span>`).join('');
-}
 
 /** Prominent Win98 alert framing an FA doping / betting ruling, dismissed on the Overview tab. */
 function scandalAlertHtml(): string {
@@ -423,7 +467,7 @@ function overviewHtml(): string {
   const table = sortTable(state.league.table);
   const pos = positionOf(state.league.table, state.clubId);
   const row = rowOf(state.league.table, state.clubId);
-  const mood = cityMoodOf(state.moodValue);
+  const mood = fansMoodOf(state.fansMood);
   const fixture = state.matchday <= 38 ? playerFixtureOf(state) : null;
   const opp = fixture ? teamById(state.league, fixture.homeId === state.clubId ? fixture.awayId : fixture.homeId) : null;
   const isHome = fixture ? fixture.homeId === state.clubId : false;
@@ -439,8 +483,7 @@ function overviewHtml(): string {
   const nextFixture =
     fixture && opp
       ? `<div><b>NEXT MATCH — MATCHDAY ${state.matchday}</b><br>
-        ${formatDate(state.date)} · ${isHome ? 'HOME vs' : 'AWAY at'} ${opp.name} (${ordinal(positionOf(state.league.table, opp.id))} in the table)<br>
-        <span class="muted">They line up ${opp.formation} / ${opp.mentality}. You: ${state.formation} / ${state.mentality}.</span></div>`
+        ${formatDate(state.date)} · ${isHome ? 'HOME vs' : 'AWAY at'} ${opp.name} (${ordinal(positionOf(state.league.table, opp.id))} in the table)</div>`
       : '<div>The season is over. Read the verdict.</div>';
 
   const mini = table
@@ -461,7 +504,7 @@ function overviewHtml(): string {
 
   const permPct = permanenceChance(state);
   const permSafe = permPct === 100;
-  const permColor = permSafe ? '#008080' : permPct >= 60 ? '#008000' : permPct >= 35 ? '#808000' : '#c00000';
+  const permRelegated = mathematicallyRelegated(state) && state.matchday <= 38;
   const injured = club.squad
     .filter((p) => p.injuredWeeks > 0)
     .slice()
@@ -476,8 +519,8 @@ function overviewHtml(): string {
               `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.injuredWeeks}w</td>
               <td><button class="mini" data-action="doctor:${p.id}" ${canDoctor ? '' : 'disabled'} title="${
                 canDoctor
-                  ? `Specialist costs ${money(DOCTOR_COST)} and cuts up to 2 weeks out`
-                  : `Specialist costs ${money(DOCTOR_COST)} — budget too low`
+                  ? `Specialist costs ${money(DOCTOR_COST)} from the team budget and cuts up to 2 weeks out`
+                  : `Specialist costs ${money(DOCTOR_COST)} — team budget too low`
               }">SPECIALIST ${money(DOCTOR_COST)}</button></td></tr>`,
           )
           .join('')}</tbody></table>`;
@@ -486,7 +529,6 @@ function overviewHtml(): string {
     <div class="col" style="flex:2;min-width:420px">
       <div class="panel">
         <h2>${club.name} — ${club.tier} — ${ordinal(pos)} · ${row.pts} PTS</h2>
-        <div>FORM: ${formChipsHtml()} &nbsp; P${row.played} ${row.won}W ${row.drawn}D ${row.lost}L &nbsp; GF ${row.gf} GA ${row.ga} &nbsp; GD ${row.gf - row.ga}</div>
         <div style="margin-top:10px">${nextFixture}</div>
         <div style="margin-top:12px">${actions}</div>
       </div>
@@ -494,36 +536,38 @@ function overviewHtml(): string {
         <h2>RELEGATION ZONE — 18TH TO 20TH GO DOWN</h2>
         <table class="grid"><thead><tr><th class="num">#</th><th>CLUB</th><th class="num">P</th><th class="num">GD</th><th class="num">PTS</th></tr></thead><tbody>${mini}</tbody></table>
       </div>
+      <div class="panel">
+        <h2>CLUB NEWS</h2>
+        <div class="news">${news}</div>
+      </div>
     </div>
     <div class="col">
       <div class="panel">
-        <h2>BOARD &amp; CITY</h2>
-        ${meterHtml('BOARD TRUST', state.boardTrust, trustColor(state.boardTrust), `${state.boardTrust}%`)}
-        ${meterHtml('CITY MOOD', state.moodValue, moodColor(mood), mood)}
-        <div class="muted" style="margin-top:8px">Board Trust at 0% and you are sacked. The Supporters Cam blends City Mood with the live scoreline: a calm city stays patient at 0-0, a boiling one brings torches.</div>
+        <h2>BOARD &amp; FANS</h2>
+        ${meterHtml('BOARD TRUST', state.boardTrust, `${state.boardTrust}%`)}
+        ${meterHtml('FANS MOOD', state.fansMood, mood)}
+        <div class="muted" style="margin-top:8px">Board Trust or Fans Mood at 0% and you're out on the street.</div>
       </div>
-      <div class="panel${permSafe ? ' perm-safe' : ''}">
-        <h2>PERMANENCE CHANCE${permSafe ? ' <span class="perm-safe-badge" title="Mathematically safe from relegation">SAFE!</span>' : ''}</h2>
-        ${meterHtml('AVOID RELEGATION', permPct, permColor, permSafe ? '100% — SAFE!' : `${permPct}%`)}
+      <div class="panel${permSafe ? ' perm-safe' : permRelegated ? ' perm-releg' : ''}">
+        <h2>PERMANENCE CHANCE${permSafe ? ' <span class="perm-safe-badge" title="Mathematically safe from relegation">SAFE!</span>' : ''}${
+          permRelegated ? ' <span class="perm-releg-badge" title="Mathematically relegated">MATHEMATICALLY RELEGATED</span>' : ''
+        }</h2>
+        ${meterHtml('AVOID RELEGATION', permPct, permSafe ? '100% — SAFE!' : permRelegated ? '0% — RELEGATED!' : `${permPct}%`)}
         ${
           permSafe
             ? '<div class="perm-safe-note">MATHEMATICALLY SAFE — the bottom three can no longer catch you. Relegation is impossible.</div>'
-            : '<div class="muted small">Squad quality, points cushion, remaining fixtures and recent form. Winning runs and stronger signings push it up; it recalculates after every match and transfer.</div>'
+            : permRelegated
+              ? '<div class="perm-releg-note">MATHEMATICALLY RELEGATED — even winning every remaining match cannot lift you out of the bottom three.</div>'
+              : '<div class="muted small">Squad quality, points cushion, remaining fixtures and recent form. Winning runs and stronger signings push it up; it recalculates after every match and transfer.</div>'
         }
       </div>
       <div class="panel">
         <h2>MEDICAL BAY</h2>
         ${medicalHtml}
-        <div class="muted small">A specialist costs ${money(DOCTOR_COST)} from the transfer budget and cuts up to 2 weeks off an injury. No budget, no specialist.</div>
       </div>
       <div class="panel">
         <h2>MONEY MOVEMENTS</h2>
         ${ledgerHtml()}
-        <div class="muted small">Every budget movement since you took over: transfer fees in, disciplinary fines recovered, transfer fees out, signing salaries and specialist bills.</div>
-      </div>
-      <div class="panel">
-        <h2>CLUB NEWS</h2>
-        <div class="news">${news}</div>
       </div>
     </div>
   </div>`;
@@ -595,16 +639,23 @@ function slotChipHtml(
     </button>`;
   }
   const fit = posFit(p.pos, slotPos);
-  const badge =
-    fit === 'NATURAL'
+  const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd;
+  const offLabel = p.suspendedUntilSeasonEnd ? 'BANNED' : p.suspendedMatches > 0 ? 'SUSPENDED' : 'INJURED';
+  const badge = unavailable
+    ? `<span class="slot-badge badge-off">${offLabel}</span>`
+    : fit === 'NATURAL'
       ? ''
       : `<span class="slot-badge badge-${fit === 'ADJACENT' ? 'adj' : 'wrong'}">${fit === 'ADJACENT' ? 'OUT OF ROLE' : 'WRONG LINE'} ${fitPenalty(p.pos, slotPos)}</span>`;
-  return `<button class="pitch-slot ${fitClass(p, slotPos)}${sel}${sug}" style="${style}" data-action="slot:${index}" title="${contextTitle(p, slotPos)}">
+  const offCls = unavailable ? ' slot-unavailable' : '';
+  const fitPct = Math.max(0, Math.min(100, Math.round(p.fitness)));
+  const fitBar = `<span class="slot-fit" title="Fitness ${fitPct}%"><span class="slot-fit-fill" style="width:${fitPct}%;background:${xiFitnessColor(p.fitness)}"></span></span>`;
+  return `<button class="pitch-slot ${fitClass(p, slotPos)}${offCls}${sel}${sug}" style="${style}" data-action="slot:${index}" title="${contextTitle(p, slotPos)}">
     <span class="slot-pos">${slotPos}${p.pos !== slotPos ? ` <i>(${p.pos})</i>` : ''}</span>
     <span class="slot-name">${shortName(p.name)}</span>
     <span class="slot-meta">${p.ovr} (${slotOvr(p, slotPos)})</span>
-    <span class="slot-meta">${p.formArrow} · ${Math.round(p.fitness)}%</span>
+    <span class="slot-meta">${p.formArrow} · ${fitPct}%</span>
     ${badge}
+    ${fitBar}
   </button>`;
 }
 
@@ -617,9 +668,9 @@ function suspendedBadge(title = 'Banned until the end of the season — cannot p
   return `<span class="badge-suspended" title="${title}">SUSPENDED</span>`;
 }
 
-/** Petroleum-green badge marking a youth academy call-up promoted after a season-long ban. */
+/** Petroleum-green badge marking a youth academy graduate promoted into the senior squad. */
 function academyBadge(): string {
-  return `<span class="badge-academy" title="Promoted from the youth academy after a season-long ban">ACADEMY</span>`;
+  return `<span class="badge-academy" title="Promoted from the youth academy">ACADEMY</span>`;
 }
 
 /** Blue badge marking a recent signing for the next few matchdays (never on academy call-ups). */
@@ -672,7 +723,7 @@ function squadHeadHtml(activeSlotPos: Player['pos'] | null): string {
   }.`;
   return `<thead><tr>
     <th>POS</th><th>NAME</th><th class="num">AGE</th><th class="num" title="${ovrTitle}">OVR</th>
-    <th class="num">FIT</th><th class="num">MOR</th><th class="num">FORM</th><th class="num">VALUE</th><th class="num">WAGE</th>
+    <th class="num">FIT</th><th class="num">MOR</th><th class="num">FORM</th><th class="num">VALUE</th><th class="num">SALARY</th>
     <th class="num">APP</th><th class="num">GLS</th><th>STATUS</th><th>LIST / RELEASE</th>
   </tr></thead>`;
 }
@@ -686,7 +737,9 @@ function transferCell(p: Player): string {
     : p.transferable
       ? 'Take off the transfer list'
       : 'Offer to other clubs — only transferable players attract bids';
-  const releaseTitle = frozen ? frozenTip : `Release ${p.name} to the free agents pool — frees a squad slot`;
+  const releaseTitle = frozen
+    ? frozenTip
+    : `Value ${money(p.value)} · ${Math.round(RELEASE_PENALTY_RATE * 100)}% release penalty ${money(releasePenalty(p))} out of your ${money(state.budget)} team budget → ${money(state.budget - releasePenalty(p))} remaining — frees a squad slot`;
   return `<td class="squad-actions"><button class="mini${p.transferable ? ' active' : ''}" data-action="transferable:${
     p.id
   }" ${frozen ? 'disabled' : ''} title="${toggleTitle}">${p.transferable ? 'ON' : 'OFF'}</button> <button class="mini" data-action="release:${
@@ -694,27 +747,130 @@ function transferCell(p: Player): string {
   }" ${frozen ? 'disabled' : ''} title="${releaseTitle}">RELEASE</button></td>`;
 }
 
-/** Best pitch slot for a bench player: largest net OVR gain over the current occupant. */
+/**
+ * Best pitch slot for a bench player: the same-position slot first (lowest-rated starter in that
+ * role, unavailable starters before anyone), falling back to adjacent roles only when the
+ * formation has no slot in the player's own position.
+ */
 function suggestSlotFor(p: Player): number | null {
   const slots = FORMATION_LAYOUT[state.formation];
-  const resolved = resolveXI(currentClub(state), state.startingXI, state.formation);
-  const candidates = slots
+  const resolved = resolveXI(currentClub(state), state.startingXI, state.formation, true);
+  const brokenOf = (occ: Player | null): boolean =>
+    occ !== null && (occ.injuredWeeks > 0 || occ.suspendedMatches > 0 || occ.suspendedUntilSeasonEnd);
+  const exact = slots
     .map((slot, i) => {
-      const fit = posFit(p.pos, slot.pos);
-      if (fit === 'WRONG') return null;
+      if (slot.pos !== p.pos) return null;
       const occ = resolved.assigned[i];
-      const value = slotOvr(p, slot.pos);
-      const gain = occ ? value - slotOvr(occ, slot.pos) : 999;
-      return { i, rank: fit === 'NATURAL' ? 0 : 1, gain, value };
+      const occOvr = occ ? slotOvr(occ, slot.pos) : -1;
+      return { i, broken: brokenOf(occ) ? 0 : 1, occOvr };
     })
-    .filter((c): c is { i: number; rank: number; gain: number; value: number } => c !== null);
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => b.gain - a.gain || a.rank - b.rank || b.value - a.value || a.i - b.i);
-  return candidates[0].i;
+    .filter((c): c is { i: number; broken: number; occOvr: number } => c !== null);
+  if (exact.length > 0) {
+    exact.sort((a, b) => a.broken - b.broken || a.occOvr - b.occOvr || a.i - b.i);
+    return exact[0].i;
+  }
+  const adjacent = slots
+    .map((slot, i) => {
+      if (posFit(p.pos, slot.pos) !== 'ADJACENT') return null;
+      const occ = resolved.assigned[i];
+      const occOvr = occ ? slotOvr(occ, slot.pos) : -1;
+      return { i, broken: brokenOf(occ) ? 0 : 1, occOvr };
+    })
+    .filter((c): c is { i: number; broken: number; occOvr: number } => c !== null);
+  if (adjacent.length === 0) return null;
+  adjacent.sort((a, b) => a.broken - b.broken || a.occOvr - b.occOvr || a.i - b.i);
+  return adjacent[0].i;
 }
 
-/** Batched assistant manager tips: pending ones have buttons, resolved ones keep a status badge. */
-function assistPanelHtml(club: Team): string {
+/** One dismissible yellow Win98 post-it alert shown in the STARTING XI STRENGTH notes area. */
+interface PostIt {
+  /** Stable identity; combined with the season + matchday scope when dismissed. */
+  id: string;
+  /** Short uppercase strap line naming the alert kind. */
+  label: string;
+  text: string;
+  /** Optional inline action row (e.g. jump to the Training Camp tab). */
+  action?: string;
+}
+
+/** Short alert-kind strap derived from the line-up note wording. */
+function postItLabel(text: string): string {
+  if (/BANNED FOR THE SEASON/.test(text)) return 'SEASON BAN';
+  if (/SUSPENDED/.test(text)) return 'SUSPENSION';
+  if (/INJURED/.test(text)) return 'INJURY';
+  if (/youth academy/i.test(text)) return 'ACADEMY CALL-UP';
+  if (/EMERGENCY/.test(text)) return 'EMERGENCY';
+  return 'LINE-UP NOTE';
+}
+
+/** Current dismissal scope: a new season or matchday re-arms every dismissed post-it. */
+function postItScope(): string {
+  return `${state.season}|${state.matchday}|`;
+}
+
+/** Every active alert for the notes area, minus the ones already dismissed this matchday. */
+function postItAlerts(warnings: string[]): PostIt[] {
+  const scope = postItScope();
+  const dismissed = new Set(ui.postItDismissed);
+  const alerts: PostIt[] = [];
+  for (const w of warnings) {
+    const id = `note:${w}`;
+    if (dismissed.has(`${scope}${id}`)) continue;
+    alerts.push({ id, label: postItLabel(w), text: w });
+  }
+  const assignedTraining = pointsCommitted(state.training);
+  const trainingCap = teamTrainingCap(state);
+  const freeTraining = trainingCap - assignedTraining;
+  const trainingNeeded = freeTraining > 0 || (!ui.trainingVisited && assignedTraining === 0);
+  const trainingId = 'training';
+  if (trainingNeeded && !dismissed.has(`${scope}${trainingId}`)) {
+    alerts.push({
+      id: trainingId,
+      label: 'TRAINING CAMP',
+      text:
+        !ui.trainingVisited && assignedTraining === 0
+          ? `TRAINING NOT SET — all ${trainingCap} team training points are unassigned. Set your weekly programme on the Training Camp tab.`
+          : `TRAINING — ${freeTraining} of ${trainingCap} team training points are still unassigned.`,
+      action:
+        '<div class="postit-actions"><button class="mini" data-action="train-open" title="Switch to the Training Camp tab and assign your points">TO TRAINING CAMP</button></div>',
+    });
+  }
+  const waivers = academyWaiversRemaining(state);
+  const waiverId = 'academy-waiver';
+  if (waivers > 0 && !dismissed.has(`${scope}${waiverId}`)) {
+    alerts.push({
+      id: waiverId,
+      label: 'ACADEMY WAIVER',
+      text: `${EMERGENCY_ACADEMY_WAIVER_NOTICE} (${waivers} fee-free academy signing${waivers === 1 ? '' : 's'} left.)`,
+      action:
+        '<div class="postit-actions"><button class="mini" data-action="train-open" title="Open the Training Camp academy pool and sign a prospect">TO ACADEMY</button></div>',
+    });
+  }
+  return alerts;
+}
+
+/** Yellow Win98 post-it card with its own dismiss (×) button. */
+function postItCardHtml(alert: PostIt): string {
+  return `<div class="postit">
+    <button class="postit-close" data-action="postit-dismiss:${encodeURIComponent(alert.id)}" title="Dismiss this alert">×</button>
+    <div class="postit-label">${alert.label}</div>
+    <div class="postit-text">${esc(alert.text)}</div>
+    ${alert.action ?? ''}
+  </div>`;
+}
+
+/** Notes area under STARTING XI STRENGTH: one post-it per active alert, nothing when all are dismissed. */
+function postItNotesHtml(warnings: string[]): string {
+  const alerts = postItAlerts(warnings);
+  if (alerts.length === 0) return '';
+  return `<div class="xi-sheet"><div class="postit-list">${alerts.map(postItCardHtml).join('')}</div></div>`;
+}
+
+/**
+ * Advisory assistant manager: neutral, optional fatigue/form tips the manager accepts or rejects.
+ * Nothing here is auto-applied and nothing blocks the match — blockers live in the team-sheet check.
+ */
+function advisoryPanelHtml(club: Team): string {
   const current = assistantSwaps(club, state.startingXI, state.formation);
   const resolved = new Map<string, AssistEntry>();
   for (const e of ui.assistLog) resolved.set(e.key, e);
@@ -747,7 +903,7 @@ function assistPanelHtml(club: Team): string {
   const pending = current.filter((s) => !resolved.has(s.key));
   const pendingRows = pending
     .map(
-      (s) => `<div class="assist-row${s.urgent ? ' assist-urgent' : ''}"><span>${esc(s.text)}</span>
+      (s) => `<div class="assist-row assist-suggestion"><span>${esc(s.text)}</span>
         <span class="assist-btns"><button data-action="assist-accept:${s.slot}:${s.inId}">ACCEPT</button> <button data-action="assist-reject:${s.slot}:${s.inId}">REJECT</button></span></div>`,
     )
     .join('');
@@ -757,31 +913,34 @@ function assistPanelHtml(club: Team): string {
         <span class="assist-badge assist-${e.status.toLowerCase()}">${e.status}</span></div>`,
     )
     .join('');
-  const assignedTraining = pointsCommitted(state.training);
-  const freeTraining = TEAM_TRAINING_POINTS - assignedTraining;
-  const trainingNeeded = freeTraining > 0 || (!ui.trainingVisited && assignedTraining === 0);
-  const trainingText =
-    !ui.trainingVisited && assignedTraining === 0
-      ? `TRAINING NOT SET — all ${TEAM_TRAINING_POINTS} team training points are unassigned. Set your weekly programme on the Training tab.`
-      : `TRAINING — ${freeTraining} of ${TEAM_TRAINING_POINTS} team training points are still unassigned.`;
-  const trainingRow =
-    trainingNeeded && !ui.trainingReminderIgnored
-      ? `<div class="assist-row assist-urgent assist-training"><span>${esc(trainingText)}</span>
-        <span class="assist-btns"><button data-action="train-open" title="Switch to the Training tab and assign your points">TO TRAINING</button> <button data-action="train-ignore" title="Dismiss this training reminder">IGNORE</button></span></div>`
-      : '';
-  const trainingIgnoredRow =
-    trainingNeeded && ui.trainingReminderIgnored
-      ? `<div class="assist-row assist-resolved"><span>TRAINING — reminder dismissed</span><span class="assist-badge assist-ignored">IGNORED</span></div>`
-      : '';
-  if (!pendingRows && !logRows && !trainingRow && !trainingIgnoredRow) {
-    return '<div class="muted small">No changes recommended — the XI picks itself.</div>';
+  if (!pendingRows && !logRows) {
+    return '<div class="muted small">No advisory changes — your Starting XI stands.</div>';
   }
   const batchRow =
     pending.length === 0
       ? ''
-      : `<div class="assist-row assist-batch"><span>${pending.length} PENDING RECOMMENDATION${pending.length === 1 ? '' : 'S'}</span>
-        <span class="assist-btns"><button data-action="assist-accept-all" title="Apply every pending recommendation">ACCEPT ALL</button> <button data-action="assist-reject-all" title="Dismiss every pending recommendation">REJECT ALL</button></span></div>`;
-  return `${trainingRow}${trainingIgnoredRow}${batchRow}${pendingRows}${logRows}`;
+      : `<div class="assist-row assist-suggestion assist-batch"><span>${pending.length} ADVISORY TIP${
+          pending.length === 1 ? '' : 'S'
+        } — optional, nothing is applied automatically.</span>
+        <span class="assist-btns"><button data-action="assist-accept-all" title="Apply every advisory tip to the team sheet">ACCEPT ALL</button> <button data-action="assist-reject-all" title="Dismiss every advisory tip">REJECT ALL</button></span></div>`;
+  return `${batchRow}${pendingRows}${logRows}`;
+}
+
+/** Win98 alert listing the unavailable starters and pointing the manager at Squad & Tactics. */
+function xiProblemDialog(club: Team): DialogState {
+  const problems = startingXIProblems(club, state.startingXI, state.formation);
+  const lines = problems
+    .map((p) => `• ${esc(p.name)} (${p.slotPos}) — ${p.reason}${p.detail ? ` (${esc(p.detail)})` : ''}`)
+    .join('<br>');
+  return msgDialog(
+    'INVALID STARTING XI',
+    'warn',
+    `<b>Your Starting XI has unavailable players:</b><br>${lines}<br><br>Replace them manually in the <b>Squad &amp; Tactics</b> tab before continuing.`,
+    [
+      { label: 'SQUAD & TACTICS', action: 'fix-xi' },
+      { label: 'CLOSE', action: 'dialog-close' },
+    ],
+  );
 }
 
 /** Line-rating colour: green 70+, amber 60-69, red below 60. */
@@ -791,8 +950,9 @@ function xiStrengthColor(v: number): string {
   return '#c00000';
 }
 
+/** Fitness bar thresholds: above 80 green, 60-80 amber, below 60 red. */
 function xiFitnessColor(v: number): string {
-  return v >= 85 ? '#008000' : v >= 70 ? '#c08000' : '#c00000';
+  return v > 80 ? '#008000' : v >= 60 ? '#c08000' : '#c00000';
 }
 
 function xiTrackHtml(value: number, color: string): string {
@@ -800,8 +960,8 @@ function xiTrackHtml(value: number, color: string): string {
   return `<div class="xi-track"><div class="xi-fill" style="width:${pct}%;background:${color}"></div></div>`;
 }
 
-/** Compact Win98 panel under the pitch: live line ratings, XI OVR, fitness and injury risk. */
-function xiSummaryHtml(team: Team): string {
+/** Compact Win98 panel under the pitch: live line ratings, XI OVR, fitness, injury risk and team-sheet notes. */
+function xiSummaryHtml(team: Team, notesHtml: string): string {
   const s = xiSummary(team, state.startingXI, state.formation);
   const lineRow = (key: 'DEF' | 'MID' | 'ATT', value: number): string => `<div class="xi-row">
       <span class="xi-key">${key}</span>
@@ -833,18 +993,34 @@ function xiSummaryHtml(team: Team): string {
         ${xiTrackHtml(s.fitness, xiFitnessColor(s.fitness))}
       </div>
     </div>
+    ${notesHtml}
   </div>`;
+}
+
+/**
+ * Shared squad-table sort for the bench and reserves: position hierarchy GK → DEF → MID → ATT
+ * (POS_ORDER, matching the Starting XI order), then OVR descending, then name.
+ */
+function squadOrder(a: Player, b: Player): number {
+  return POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr || a.name.localeCompare(b.name);
 }
 
 function squadHtml(): string {
   const club = currentClub(state);
   const slots = FORMATION_LAYOUT[state.formation];
-  const resolved = resolveXI(club, state.startingXI, state.formation);
+  const resolved = resolveXI(club, state.startingXI, state.formation, true, state.bench);
   const xi = new Set(resolved.xi.map((p) => p.id));
   const sel = ui.selSlot !== null && slots[ui.selSlot] ? ui.selSlot : null;
   const activeSlot = sel !== null ? slots[sel] : null;
-  const squad = club.squad.slice().sort((a, b) => POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr);
-  const bench = squad.filter((p) => !xi.has(p.id));
+  const squad = club.squad.slice().sort(squadOrder);
+  // 11 starters / up to 9 substitutes / everyone else in the reserves (guaranteed 0 match minutes).
+  const benchIds = refillBench(club.squad, state.startingXI, state.bench).filter((id) => !xi.has(id));
+  const benchSet = new Set(benchIds);
+  const bench = benchIds
+    .map((id) => club.squad.find((p) => p.id === id) ?? null)
+    .filter((p): p is Player => p !== null)
+    .sort(squadOrder);
+  const reserves = squad.filter((p) => !xi.has(p.id) && !benchSet.has(p.id)).sort(squadOrder);
 
   const xiRows = slots
     .map((slot, i) => {
@@ -869,36 +1045,37 @@ function squadHtml(): string {
     })
     .join('');
 
-  const benchRows =
-    bench
-      .map((p) => {
-        const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd;
-        const fit = activeSlot ? posFit(p.pos, activeSlot.pos) : null;
-        const cls = activeSlot && !unavailable && fit ? rowFitClass(fit) : '';
-        const staged = ui.benchSel === p.id ? ' row-picked' : '';
-        const pickable = !unavailable ? ' pickable' : '';
-        const action = !unavailable ? ` data-action="bench:${p.id}"` : '';
-        const ovrCell = ovrCellHtml(p, activeSlot && !unavailable ? activeSlot.pos : p.pos);
-        return `<tr class="${cls}${staged}${pickable}"${action}>
+  /**
+   * Bench and reserve rows share the same click-to-stage flow: click the row, then the highlighted
+   * slot. Injured, suspended and sent-off players stay clickable too — their status badges carry
+   * the availability warning, but selection and swaps (including bench <-> reserves) still work.
+   */
+  const squadRowHtml = (p: Player): string => {
+    const unavailable = p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd;
+    const fit = activeSlot ? posFit(p.pos, activeSlot.pos) : null;
+    const cls = activeSlot && fit ? rowFitClass(fit) : '';
+    const staged = ui.benchSel === p.id ? ' row-picked' : '';
+    const off = unavailable ? ' row-unavailable' : '';
+    const pickable = ' pickable';
+    const action = ` data-action="bench:${p.id}"`;
+    const ovrCell = ovrCellHtml(p, activeSlot ? activeSlot.pos : p.pos);
+    return `<tr class="${cls}${staged}${off}${pickable}"${action}>
           <td>${p.pos}</td>
           <td>${playerNameCell(p, true)}</td>
           ${playerCellsHtml(p, ovrCell)}
           ${transferCell(p)}
         </tr>`;
-      })
-      .join('') || '<tr><td colspan="13" class="muted">No reserves.</td></tr>';
+  };
+  const benchRows =
+    bench.map((p) => squadRowHtml(p)).join('') ||
+    '<tr><td colspan="13" class="muted">No substitutes named.</td></tr>';
+  const reserveRows =
+    reserves.map((p) => squadRowHtml(p)).join('') ||
+    '<tr><td colspan="13" class="muted">No reserves.</td></tr>';
 
   const chips = slots
     .map((slot, i) => slotChipHtml(slot.pos, resolved.assigned[i], i, sel === i, !!ui.benchSel && sel === i))
     .join('');
-  const warningsKey = resolved.warnings.join('|');
-  const notesClosed = ui.lineupNotesClosed === warningsKey;
-  const warnings =
-    resolved.warnings.length > 0 && !notesClosed
-      ? `<div class="warn-box"><div class="warn-head"><b>LINE-UP NOTES</b><button class="mini warn-close" data-action="close-lineup-notes" title="Close line-up notes">× CLOSE</button></div>${resolved.warnings
-          .map((w) => `<div>• ${esc(w)}</div>`)
-          .join('')}</div>`
-      : '';
   const benchStaged = ui.benchSel ? club.squad.find((p) => p.id === ui.benchSel) ?? null : null;
   const slotHint =
     benchStaged && activeSlot
@@ -907,13 +1084,16 @@ function squadHtml(): string {
         ? `<span class="slot-pick-hint">PICKING FOR ${activeSlot.pos} — <button data-action="clear-slot">CLEAR SLOT</button></span>`
         : '';
   const legend = benchStaged
-    ? 'The sub is staged and his best slot is highlighted on the pitch. Click the highlighted slot to complete the swap, or click another sub.'
+    ? 'The player is staged and his best slot is highlighted on the pitch. Click the highlighted slot to complete the swap, or click a player in the other list to swap bench and reserves.'
     : activeSlot
       ? '<span class="legend-nat">NATURAL ROLE</span> <span class="legend-adj">OUT OF ROLE (−5)</span>'
-      : 'Click a sub to highlight his best pitch slot, then click the highlighted slot to complete the swap. Or click a pitch slot first and pick from the bench.';
+      : '';
 
-  const assistHtml = assistPanelHtml(club);
-  const strengthHtml = xiSummaryHtml(club);
+  // Every active alert sits under the STARTING XI STRENGTH box as its own dismissible yellow post-it.
+  const notesHtml = postItNotesHtml(resolved.warnings);
+  const advisoryHtml = advisoryPanelHtml(club);
+  const strengthHtml = xiSummaryHtml(club, notesHtml);
+  const reserveCap = SQUAD_LIMIT - 11 - BENCH_SIZE;
 
   return `<div class="squad-layout">
       <div class="panel squad-pitch-panel">
@@ -922,32 +1102,33 @@ function squadHtml(): string {
           <label>FORMATION
             <select data-change="form">${FORMATIONS.map((f) => `<option value="${f}" ${state.formation === f ? 'selected' : ''}>${f}</option>`).join('')}</select>
           </label>
-          <label>MENTALITY
-            <select data-change="mental">${MENTALITIES.map((m) => `<option value="${m}" ${state.mentality === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
-          </label>
         </div>
-        <div class="muted small">${FORMATION_BLURB[state.formation]} — ${MENTALITY_BLURB[state.mentality]}</div>
         <div class="pitch-board">${PITCH_BG}${chips}</div>
         ${strengthHtml}
-        <div class="muted small">${legend}</div>
-        ${warnings}
+        ${legend ? `<div class="muted small">${legend}</div>` : ''}
       </div>
       <div class="squad-list-panel">
         <div class="panel">
-          <h2>STARTING XI (${resolved.xi.length}) — BUDGET ${money(state.budget)} ${slotHint}</h2>
+          <h2>STARTING XI ${slotHint}</h2>
           <div class="table-scroll xi-scroll">
             <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(activeSlot ? activeSlot.pos : null)}<tbody>${xiRows}</tbody></table>
           </div>
         </div>
         <div class="panel">
-          <h2>BENCH / RESERVES (${bench.length})</h2>
+          <h2>SUBSTITUTES / BENCH (${bench.length}/${BENCH_SIZE})</h2>
           <div class="table-scroll bench-scroll">
             <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(activeSlot ? activeSlot.pos : null)}<tbody>${benchRows}</tbody></table>
           </div>
         </div>
+        <div class="panel">
+          <h2>RESERVES (${reserves.length}/${reserveCap})</h2>
+          <div class="table-scroll reserve-scroll">
+            <table class="grid squad-table">${squadColsHtml()}${squadHeadHtml(activeSlot ? activeSlot.pos : null)}<tbody>${reserveRows}</tbody></table>
+          </div>
+        </div>
         <div class="panel assist-panel">
-          <h2>ASSISTANT MANAGER</h2>
-          ${assistHtml}
+          <h2>ASSISTANT MANAGER — ADVISORY</h2>
+          ${advisoryHtml}
         </div>
       </div>
     </div>`;
@@ -959,7 +1140,7 @@ function leagueHtml(): string {
     .map((r, i) => {
       const t = teamById(state.league, r.teamId);
       const zone = i < 4 ? 'row-cl' : i === 4 ? 'row-uel' : i >= 17 ? 'row-releg' : '';
-      const cls = [r.teamId === state.clubId ? 'row-me' : '', zone].filter(Boolean).join(' ');
+      const cls = [r.teamId === state.clubId ? 'row-me row-mine' : '', zone].filter(Boolean).join(' ');
       return `<tr class="${cls}">
         <td class="num">${i + 1}</td><td>${t.name}</td>
         <td class="num">${r.played}</td><td class="num">${r.won}</td><td class="num">${r.drawn}</td><td class="num">${r.lost}</td>
@@ -976,8 +1157,11 @@ function leagueHtml(): string {
         .map((f) => {
           const h = teamById(state.league, f.homeId);
           const a = teamById(state.league, f.awayId);
-          const mine = f.homeId === state.clubId || f.awayId === state.clubId ? ' class="row-me"' : '';
-          return `<tr${mine}><td class="results-team" title="${esc(h.name)}">${esc(h.name)}</td><td class="results-score"><b>${f.hg}-${f.ag}</b></td><td class="results-team" title="${esc(a.name)}">${esc(a.name)}</td></tr>`;
+          const mine = f.homeId === state.clubId || f.awayId === state.clubId ? ' class="row-me row-mine"' : '';
+          // Bold only the manager's club name so his result pops when scanning the feed.
+          const homeName = f.homeId === state.clubId ? `<b>${esc(h.name)}</b>` : esc(h.name);
+          const awayName = f.awayId === state.clubId ? `<b>${esc(a.name)}</b>` : esc(a.name);
+          return `<tr${mine}><td class="results-team" title="${esc(h.name)}">${homeName}</td><td class="results-score"><b>${f.hg}-${f.ag}</b></td><td class="results-team" title="${esc(a.name)}">${awayName}</td></tr>`;
         })
         .join('');
       return `<tr class="results-md-row"><td colspan="3">MATCHDAY ${md}</td></tr>${lines}`;
@@ -992,6 +1176,29 @@ function leagueHtml(): string {
         </table>`
       : '<div class="muted">No matches played yet.</div>';
 
+  // Compact league leaders: goals and assists aggregated across every league match played so far.
+  const leaderTable = (
+    rows: { player: Player; team: Team }[],
+    value: (p: Player) => number,
+    statLabel: string,
+  ): string => {
+    if (rows.length === 0) return '<div class="muted">Nothing registered yet.</div>';
+    const body = rows
+      .map((r, i) => {
+        const mine = r.team.id === state.clubId ? ' class="row-mine"' : '';
+        return `<tr${mine}><td class="num">${i + 1}</td><td>${esc(r.player.name)} <span class="muted">${r.team.short}</span></td><td class="num"><b>${value(
+          r.player,
+        )}</b></td></tr>`;
+      })
+      .join('');
+    return `<table class="grid leaders-table">
+        <thead><tr><th class="num">#</th><th>PLAYER</th><th class="num">${statLabel}</th></tr></thead>
+        <tbody>${body}</tbody>
+      </table>`;
+  };
+  const scorersHtml = leaderTable(leagueTopScorers(state.league, 8), (p) => p.goals, 'GLS');
+  const assistsHtml = leaderTable(leagueTopAssists(state.league, 8), (p) => p.assists, 'ASS');
+
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
       <div class="panel">
@@ -1001,6 +1208,16 @@ function leagueHtml(): string {
           <th class="num">GF</th><th class="num">GA</th><th class="num">GD</th><th class="num">PTS</th>
         </tr></thead><tbody>${rows}</tbody></table>
         <div class="muted small" style="margin-top:4px">Blue 1st–4th: Champions League · Orange 5th: Europa League · Red 18th–20th: Relegation</div>
+      </div>
+      <div class="leaders-row">
+        <div class="panel">
+          <h2>TOP SCORERS — ${state.season}</h2>
+          ${scorersHtml}
+        </div>
+        <div class="panel">
+          <h2>TOP ASSISTS — ${state.season}</h2>
+          ${assistsHtml}
+        </div>
       </div>
     </div>
     <div class="col" style="min-width:320px">
@@ -1012,15 +1229,17 @@ function leagueHtml(): string {
   </div>`;
 }
 
-/** Small badge marking whether a squad player is in the manager's starting XI. */
-function xiTag(p: Player, xiIds: Set<string>): string {
-  return xiIds.has(p.id)
-    ? '<span class="badge-xi" title="In your Starting XI">[XI]</span>'
-    : '<span class="badge-sub" title="Bench or reserve">[SUB]</span>';
+/** Small badge marking whether a squad player is a starter, a substitute or in the reserves. */
+function xiTag(p: Player, xiIds: Set<string>, benchIds: Set<string>): string {
+  if (xiIds.has(p.id)) return '<span class="badge-xi" title="In your Starting XI">[XI]</span>';
+  return benchIds.has(p.id)
+    ? '<span class="badge-sub" title="On the substitutes’ bench">[SUB]</span>'
+    : '<span class="badge-sub" title="In the reserves — no match minutes">[RES]</span>';
 }
 
 function transfersHtml(): string {
   const open = isWindowOpen(state);
+  const club = currentClub(state);
   const freeUsed = freeAgentSigningsUsed(state);
   const freeCapReached = freeAgentCapReached(state);
   const freeCapTip = `Free-agent cap reached: ${freeUsed}/${FREE_AGENT_WINDOW_CAP} signed this transfer window. Pay a transfer fee to add more players.`;
@@ -1037,11 +1256,19 @@ function transfersHtml(): string {
             ? freeCapTip
             : `Max ${FREE_AGENT_WINDOW_CAP} free-agent signings per transfer window (${freeUsed}/${FREE_AGENT_WINDOW_CAP} used). Further additions need a transfer fee.`,
         )}</div>`;
+  const squadFull = club.squad.length >= SQUAD_LIMIT;
+  const squadFullAlertSig = `${state.season}|${open}|${club.squad.length}`;
+  const squadFullAlertHtml =
+    !squadFull || ui.squadFullAlertClosed === squadFullAlertSig
+      ? ''
+      : `<div class="warn-box transfer-alert"><div class="warn-head"><b>SQUAD FULL (${club.squad.length}/${SQUAD_LIMIT})</b><button class="mini warn-close" data-action="close-squad-full-alert" title="Close squad full alert">× CLOSE</button></div>${esc(
+          squadFullText(),
+        )}</div>`;
   const rows = listTargets(state, ui.filter);
   const total = marketTotal(state, ui.filter.mode);
-  const club = currentClub(state);
-  const resolved = resolveXI(club, state.startingXI, state.formation);
+  const resolved = resolveXI(club, state.startingXI, state.formation, true);
   const xiIds = new Set(resolved.xi.map((p) => p.id));
+  const benchIds = new Set(refillBench(club.squad, state.startingXI, state.bench));
   const rumours = listRivalRumours(state);
   const rumourByPlayer = new Map(rumours.map((r) => [r.player.id, r]));
 
@@ -1053,7 +1280,7 @@ function transfersHtml(): string {
             const p = club.squad.find((x) => x.id === o.playerId);
             if (!p) return '';
             const buyer = teamById(state.league, o.fromClubId);
-            return `<tr><td>${p.name} ${xiTag(p, xiIds)}${p.transferable || p.listed ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}${p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
+            return `<tr><td>${p.name} ${xiTag(p, xiIds, benchIds)}${p.transferable || p.listed ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}${p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
               <td><button data-action="offer-accept:${o.id}">ACCEPT</button> <button data-action="offer-counter:${o.id}" title="Demand a higher fee">COUNTER</button> <button data-action="offer-reject:${o.id}">REJECT</button></td></tr>`;
           })
           .join('')}</tbody></table>`;
@@ -1069,6 +1296,9 @@ function transfersHtml(): string {
       const lockedTip = "Joined in last transfer window. Won't move again";
       const suspendedTip = 'Banned until the end of the season after an FA scandal — cannot be transferred';
       const ownTip = 'Already in your squad — not available to buy';
+      // Released by this club: permanently blacklisted from re-signing as a free agent.
+      const releasedBlacklisted = r.free && p.blacklisted === true;
+      const blacklistTip = releasedBlacklistText();
       const rumourTip = rumour ? (rumour.bid !== null ? `Rival bid ${money(rumour.bid)}` : 'Passive interest — window closed') : '';
       const status = r.mine
         ? `<span class="badge-own" title="${ownTip}">P1 SQUAD</span>`
@@ -1096,18 +1326,20 @@ function transfersHtml(): string {
                 : r.locked
                   ? `<span class="badge-locked" title="${lockedTip}">LOCKED</span>`
                   : r.free
-                    ? freeCapReached
-                      ? `<button disabled title="${freeCapTip}">SIGN FREE</button> <span class="badge-locked" title="${freeCapTip}">CAP ${freeUsed}/${FREE_AGENT_WINDOW_CAP}</span>`
-                      : `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your budget">SIGN FREE</button>`
+                    ? releasedBlacklisted
+                      ? `<button disabled title="${blacklistTip}">SIGN FREE</button> <span class="badge-refuses" title="${blacklistTip}">BLACKLISTED</span>`
+                      : freeCapReached
+                        ? `<button disabled title="${freeCapTip}">SIGN FREE</button> <span class="badge-locked" title="${freeCapTip}">CAP ${freeUsed}/${FREE_AGENT_WINDOW_CAP}</span>`
+                        : `<button data-action="sign:${p.id}" title="Salary ${money(r.salary)} is deducted from your team budget">SIGN FREE</button>`
                     : `<button data-action="bid:${p.id}" title="Pay ${money(fee)} + ${money(r.salary)} salary">PAY TRANSFER FEE</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE AN OFFER</button>`;
       const rowCls = [
         ui.targetId === p.id ? 'row-target' : '',
-        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked || r.suspended ? 'row-locked' : '',
+        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked || r.suspended || releasedBlacklisted ? 'row-locked' : '',
       ]
         .filter(Boolean)
         .join(' ');
       return `<tr class="${rowCls}">
-        <td>${p.name}${r.listed ? ' <span class="badge-listed" title="Transfer-listed by their club">LISTED</span>' : ''}${r.mine && r.suspended ? ` ${suspendedBadge(suspendedTip)}` : ''}</td>
+        <td>${p.name}${releasedBlacklisted ? ` <span class="badge-refuses" title="${blacklistTip}">BLACKLISTED</span>` : ''}${r.listed ? ' <span class="badge-listed" title="Transfer-listed by their club">LISTED</span>' : ''}${r.mine && r.suspended ? ` ${suspendedBadge(suspendedTip)}` : ''}</td>
         <td>${p.pos}</td><td class="num">${p.age}</td><td class="num"><b>${p.ovr}</b></td>
         <td>${r.clubName}</td>
         <td class="num">${r.mine ? '—' : money(fee)}</td>
@@ -1169,8 +1401,8 @@ function transfersHtml(): string {
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
       <div class="panel">
-        <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — BUDGET ${money(state.budget)} — SQUAD ${club.squad.length}</h2>
-        <div class="muted">${open ? 'PAY TRANSFER FEE pays the Transfer fee shown. MAKE AN OFFER opens a fee slider — clubs may accept, counter, reject, or BLACKLIST you after a lowball. Every signing pays the fee plus the player\'s salary out of your budget.' : 'The window is shut. No deals can be done until next season.'}</div>
+        <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — TEAM BUDGET ${money(state.budget)} — SQUAD ${club.squad.length}</h2>
+        <div class="muted">${open ? 'PAY TRANSFER FEE pays the Transfer fee shown. MAKE AN OFFER opens a fee slider — clubs may accept, counter, reject, or BLACKLIST you after a lowball. Every signing pays the fee plus the player\'s salary out of your team budget.' : 'The window is shut. No deals can be done until next season.'}</div>
       </div>
       <div class="panel">
         <h2>BIDS FOR YOUR PLAYERS</h2>
@@ -1189,18 +1421,20 @@ function transfersHtml(): string {
             )
             .join('')}</select></label>
           <label>MAX VALUE £k <input type="number" data-change="f-max" value="${ui.filter.maxFee ?? ''}" min="0" step="50"></label>
-          <button class="${ui.filter.hideOverBudget ? 'active' : ''}" data-action="toggle-funds" title="Hide players whose transfer fee plus salary exceeds your ${money(state.budget)} budget">FUNDS AVAILABLE</button>
+          <button class="${ui.filter.hideOverBudget ? 'active' : ''}" data-action="toggle-funds" title="Hide players whose transfer fee plus salary exceeds your ${money(state.budget)} team budget">FUNDS AVAILABLE</button>
           <button class="${ui.filter.tacticOnly ? 'active' : ''}" data-action="toggle-tactic" title="Only show roles that exist in your ${state.formation} formation">FORMATION FIT</button>
-          <button class="${ui.filter.listedOnly ? 'active' : ''}" data-action="toggle-listed" title="Only show transfer-listed players — they accept lower fees and softer wages">LISTED</button>
-          <button data-action="clear-filters" title="Reset role, market, max value, budget, tactic, listed filter and sorting">CLEAR FILTERS</button>
+          <button class="${ui.filter.listedOnly ? 'active' : ''}" data-action="toggle-listed" title="Only show transfer-listed players — they accept lower fees and softer salaries">LISTED</button>
+          <button data-action="clear-filters" title="Reset role, market, max value, team budget, tactic, listed filter and sorting">CLEAR FILTERS</button>
         </div>
         ${freeCapAlertHtml}
+        ${squadFullAlertHtml}
         <table class="grid"><thead><tr>
-          <th>NAME</th><th>POS</th><th class="num">AGE</th>
+          <th>NAME</th><th>POS</th>
+          <th class="num sortable" data-action="sort:age" title="Sort by age">AGE${sortArrow('age')}</th>
           <th class="num sortable" data-action="sort:ovr" title="Sort by OVR">OVR${sortArrow('ovr')}</th>
           <th>CLUB</th>
           <th class="num sortable" data-action="sort:value" title="Sort by transfer fee">TRANSFER FEE${sortArrow('value')}</th>
-          <th class="num">SALARY</th>
+          <th class="num sortable" data-action="sort:salary" title="Sort by salary">SALARY${sortArrow('salary')}</th>
           <th>STATUS</th>
           <th>ACTION</th>
         </tr></thead><tbody>${targetRows || '<tr><td colspan="9" class="muted">No players match those filters.</td></tr>'}</tbody></table>
@@ -1210,7 +1444,7 @@ function transfersHtml(): string {
       <div class="panel">
         <h2>STATUS LEGEND</h2>
         <div class="status-legend">
-          <div class="status-legend-item"><span class="legend-term"><span class="badge-listed">LISTED</span></span><span>Transfer-listed by their club — cheaper fees, softer wages.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-listed">LISTED</span></span><span>Transfer-listed by their club — cheaper fees, softer salaries.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-own">P1 SQUAD</span></span><span>Your own squad, not for sale.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-suspended">SUSPENDED</span></span><span>Banned until the end of the season after an FA scandal — no transfer.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">BLACKLISTED</span></span><span>Club has blacklisted you for the rest of the season — bottom-five relegation rivals may do this the moment you bid.</span></div>
@@ -1236,7 +1470,13 @@ function trainingHtml(): string {
   const club = currentClub(state);
   const tr = state.training;
   const used = pointsCommitted(tr);
-  const free = TEAM_TRAINING_POINTS - used;
+  const cap = teamTrainingCap(state);
+  const free = cap - used;
+  // Staged extra training points: clamped to what the team budget can actually cover.
+  const maxTp = Math.floor(state.budget / EXTRA_TRAINING_POINT_COST);
+  const stagedTp = Math.min(Math.max(0, Math.trunc(ui.tpStaged)), maxTp);
+  const tpCost = stagedTp * EXTRA_TRAINING_POINT_COST;
+  const tpAfford = stagedTp > 0 && tpCost <= state.budget;
 
   const teamRows = TEAM_FOCUSES.map((f) => {
     const pts = tr.teamPoints[f.key] ?? 0;
@@ -1255,23 +1495,42 @@ function trainingHtml(): string {
     </div>`;
   }).join('');
 
-  const xiIds = new Set(resolveXI(club, state.startingXI, state.formation).xi.map((p) => p.id));
+  const resolved = resolveXI(club, state.startingXI, state.formation);
+  const xiIds = new Set(resolved.xi.map((p) => p.id));
+  const benchIds = new Set(refillBench(club.squad, resolved.xi.map((p) => p.id), state.bench));
   const sorted = club.squad
     .slice()
-    .sort((a, b) => POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr);
+    .sort(
+      (a, b) =>
+        POS_ORDER.indexOf(a.pos) - POS_ORDER.indexOf(b.pos) || b.ovr - a.ovr || a.name.localeCompare(b.name),
+    );
   const xiSorted = sorted.filter((p) => xiIds.has(p.id));
-  const benchSorted = sorted.filter((p) => !xiIds.has(p.id));
+  const benchSorted = sorted.filter((p) => !xiIds.has(p.id) && benchIds.has(p.id));
+  const reserveSorted = sorted.filter((p) => !xiIds.has(p.id) && !benchIds.has(p.id));
+  const placementBuckets: { label: string; players: Player[] }[] = [
+    { label: 'STARTING XI', players: xiSorted },
+    { label: 'BENCH', players: benchSorted },
+    { label: 'RESERVES', players: reserveSorted },
+  ];
+  const placementOptions = (render: (p: Player) => string, eligible?: ReadonlySet<string>): string =>
+    placementBuckets
+      .map(({ label, players }) => {
+        const list = eligible ? players.filter((p) => eligible.has(p.id)) : players;
+        return list.length > 0 ? `<optgroup label="${label}">${list.map(render).join('')}</optgroup>` : '';
+      })
+      .join('');
   const takenIds = new Set(tr.individuals.map((x) => x.playerId).filter((id): id is string => id !== null));
   const individualRows = tr.individuals
     .map((prog, i) => {
       const player = prog.playerId ? club.squad.find((p) => p.id === prog.playerId) ?? null : null;
-      const optFor = (p: Player): string => {
-        const taken = takenIds.has(p.id) && prog.playerId !== p.id;
-        return `<option value="${p.id}" ${prog.playerId === p.id ? 'selected' : ''} ${taken ? 'disabled' : ''}>${p.pos} ${p.name} (OVR ${p.ovr}, age ${p.age})</option>`;
-      };
-      const playerOpts =
-        `<optgroup label="Starting XI">${xiSorted.map(optFor).join('')}</optgroup>` +
-        `<optgroup label="Bench / Reserves">${benchSorted.map(optFor).join('')}</optgroup>`;
+      const optFor = (p: Player): string =>
+        `<option value="${p.id}" ${prog.playerId === p.id ? 'selected' : ''}>${p.pos} ${p.name} (${p.ovr})</option>`;
+      // Full-squad candidates (every squad member except players already on another programme,
+      // keeping the current pick), grouped and labelled by squad placement.
+      const otherTaken = new Set<string>();
+      for (const id of takenIds) if (id !== prog.playerId) otherTaken.add(id);
+      const eligible = new Set(individualCandidatePool(club.squad, otherTaken, prog.playerId).map((p) => p.id));
+      const playerOpts = placementOptions(optFor, eligible);
       const keys = trainingKeysFor(player !== null && player.pos === 'GK');
       const attrOpts = (key: AttrKey): string => {
         const current = keys.includes(key) ? key : keys[0];
@@ -1291,7 +1550,7 @@ function trainingHtml(): string {
       return `<div class="train-ind">
         <div class="train-ind-head">PROGRAMME ${i + 1}${player ? ` — ${player.name.toUpperCase()}` : ''}</div>
         <div class="row">
-          <label>PLAYER <select data-change="train-player:${i}"><option value="">— nobody —</option>${playerOpts}</select></label>
+          <label>PLAYER <select data-change="train-player:${i}"><option value="">— pick a player —</option>${playerOpts}</select></label>
           <label>A <select data-change="train-attrA:${i}">${attrOpts(prog.attrA)}</select></label>
           <label>B <select data-change="train-attrB:${i}">${attrOpts(prog.attrB)}</select></label>
         </div>
@@ -1300,20 +1559,225 @@ function trainingHtml(): string {
     })
     .join('');
 
-  return `<div class="row">
-    <div class="col">
+  const campRows = CAMP_SESSIONS.map((s) => {
+    const afford = state.budget >= s.cost;
+    return `<div class="camp-row">
+      <div class="camp-label"><b>${s.label.toUpperCase()}</b> — <span class="muted">${s.desc}</span><br><span class="muted">${s.effect}</span></div>
+      <button class="mini" data-action="camp:${s.id}" ${afford ? '' : 'disabled'} title="${
+        afford
+          ? `Costs ${money(s.cost)} from the team budget`
+          : `Costs ${money(s.cost)} — team budget too low`
+      }">BOOK ${money(s.cost)}</button>
+    </div>`;
+  }).join('');
+
+  const physioAfford = state.budget >= PHYSIO_ONE_COST;
+  const physioPick = club.squad.find((p) => p.id === ui.physioSel) ?? null;
+  const physioOptFor = (p: Player): string =>
+    `<option value="${p.id}" ${ui.physioSel === p.id ? 'selected' : ''}>${p.pos} ${p.name} (FIT ${Math.round(p.fitness)})</option>`;
+  const physioOpts = '<option value="">— pick a player —</option>' + placementOptions(physioOptFor);
+  const physioTitle = !physioAfford
+    ? `Costs ${money(PHYSIO_ONE_COST)} — team budget too low`
+    : physioPick
+      ? `One-to-one physio for ${physioPick.name}: ${money(PHYSIO_ONE_COST)} from the team budget, +18 FIT`
+      : `Pick a player, then PHYSIO ${money(PHYSIO_ONE_COST)} from the team budget, +18 FIT`;
+  const physioHtml = `<div class="physio-row physio-pick-row">
+      <label>PLAYER <select data-change="physio-pick">${physioOpts}</select></label>
+      <button class="mini" data-action="physio-do" ${physioAfford && physioPick ? '' : 'disabled'} title="${physioTitle}">PHYSIO ${money(PHYSIO_ONE_COST)}</button>
+    </div>`;
+
+  // Staged paid attribute training — preview OVR lives in UI state only until APPLY.
+  const attrPlayer = club.squad.find((p) => p.id === ui.attrPlayerId) ?? null;
+  const attrOptFor = (p: Player): string =>
+    `<option value="${p.id}" ${ui.attrPlayerId === p.id ? 'selected' : ''}>${p.pos} ${p.name} (OVR ${p.ovr})</option>`;
+  const attrPlayerOpts = '<option value="">— pick a player —</option>' + placementOptions(attrOptFor);
+  const attrKeys = trainingKeysFor(attrPlayer !== null && attrPlayer.pos === 'GK');
+  const stagedPoints = attrKeys.reduce((sum, k) => sum + Math.max(0, ui.attrStaged[k] ?? 0), 0);
+  const stagedCost = stagedPoints * ATTR_POINT_COST;
+  const previewAttrs = attrPlayer ? { ...attrPlayer.attrs } : null;
+  if (previewAttrs) {
+    for (const k of attrKeys) previewAttrs[k] = Math.min(99, previewAttrs[k] + Math.max(0, ui.attrStaged[k] ?? 0));
+  }
+  const previewOvr = attrPlayer && previewAttrs ? calcOvr(attrPlayer.pos, previewAttrs) : 0;
+  const attrAfford = stagedCost <= state.budget;
+  const attrRows = attrPlayer
+    ? attrKeys
+        .map((k) => {
+          const n = Math.max(0, ui.attrStaged[k] ?? 0);
+          const cur = attrPlayer.attrs[k];
+          const next = previewAttrs ? previewAttrs[k] : cur;
+          const room = 99 - cur;
+          return `<div class="attr-row">
+            <span class="attr-name">${ATTR_LABELS[k]}</span>
+            <span class="mono attr-val">${cur}</span>
+            <span class="mono attr-stage">${n > 0 ? `+${n} → ${next}` : '—'}</span>
+            <span class="attr-btns">
+              <button class="mini" data-action="attr-add:${k}" ${n >= room ? 'disabled' : ''} title="Stage +1 ${ATTR_LABELS[k]} (${money(ATTR_POINT_COST)})">+1</button>
+              <button class="mini" data-action="attr-add2:${k}" ${n + 2 > room ? 'disabled' : ''} title="Stage +2 ${ATTR_LABELS[k]} (${money(ATTR_POINT_COST * 2)})">+2</button>
+              <button class="mini" data-action="attr-sub:${k}" ${n <= 0 ? 'disabled' : ''} title="Remove one staged point">-1</button>
+            </span>
+          </div>`;
+        })
+        .join('')
+    : '<div class="muted small">Pick a player to inspect his attributes and stage points.</div>';
+  const attrOvrPreview = attrPlayer
+    ? previewOvr > attrPlayer.ovr
+      ? `<b class="mono">${attrPlayer.ovr} → ${previewOvr} (+${previewOvr - attrPlayer.ovr})</b>`
+      : `<b class="mono">${attrPlayer.ovr}</b>`
+    : '<span class="muted">—</span>';
+  const attrCostLine = attrPlayer
+    ? `<div class="attr-cost mono">${stagedPoints} POINT(S) STAGED · COST ${money(stagedCost)} FROM THE TEAM BUDGET · REMAINING ${money(state.budget - stagedCost)}</div>`
+    : '';
+  const attrApplyDisabled = !attrPlayer || stagedPoints === 0 || !attrAfford;
+
+  // Squad progress / OVR delta tracker: baseline OVR vs current OVR.
+  const progressList = sorted
+    .slice()
+    .sort((a, b) => b.ovr - (b.ovrBaseline ?? b.ovr) - (a.ovr - (a.ovrBaseline ?? a.ovr)) || b.ovr - a.ovr);
+  const squadDelta = progressList.reduce((sum, p) => sum + (p.ovr - (p.ovrBaseline ?? p.ovr)), 0);
+  const progressRows = progressList
+    .map((p) => {
+      const base = p.ovrBaseline ?? p.ovr;
+      const delta = p.ovr - base;
+      const climb = delta > 0;
+      return `<tr class="${climb ? 'row-climb' : ''}">
+        <td>${p.pos}</td>
+        <td>${p.name}</td>
+        <td class="num mono">${delta === 0 ? `${p.ovr}` : `${base} → ${p.ovr}`}</td>
+        <td class="num mono">${delta === 0 ? '±0' : delta > 0 ? `+${delta}` : `${delta}`}</td>
+      </tr>`;
+    })
+    .join('');
+
+  // Season academy pool: youth prospects, formal youth-contract promotion costs. While emergency
+  // academy waivers remain the signing fee is waived (£0) and only the salary is charged.
+  const academy = (Array.isArray(state.academy) ? state.academy : []).slice().sort(squadOrder);
+  const waivers = academyWaiversRemaining(state);
+  const waiverBanner =
+    waivers > 0
+      ? `<div class="academy-waiver">
+          <b>EMERGENCY ACADEMY WAIVER — ${waivers} FEE-FREE SIGNING${waivers === 1 ? '' : 'S'} LEFT</b><br>
+          ${esc(EMERGENCY_ACADEMY_WAIVER_NOTICE)} Signing fee is ${money(0)} on your next ${waivers} academy signing${waivers === 1 ? '' : 's'} — the weekly salary still applies as normal.
+        </div>`
+      : '';
+  const academyRows =
+    academy
+      .map((p) => {
+        const waived = waivers > 0;
+        const fee = waived ? 0 : academySigningFee(p.ovr);
+        const wage = academyWage(p.ovr);
+        const cost = fee + wage;
+        const afford = state.budget >= cost;
+        const squadFull = club.squad.length >= 28;
+        const disabled = !afford || squadFull;
+        const tip = squadFull
+          ? squadFullText()
+          : afford
+            ? waived
+              ? `Emergency waiver: signing fee waived (${money(0)}), ${money(wage)} salary still applies`
+              : `Formal youth contract: ${money(fee)} signing fee plus ${money(wage)} salary`
+            : `Costs ${money(cost)} — team budget too low`;
+        const feeCell = waived
+          ? `${money(0)} <span class="badge-academy" title="Emergency academy waiver — signing fee waived">WAIVED</span>`
+          : money(fee);
+        return `<tr>
+          <td>${p.pos}</td>
+          <td>${p.name}</td>
+          <td>${esc(p.nationality ?? '—')}</td>
+          <td class="num">${p.age}</td>
+          <td class="num"><b>${p.ovr}</b></td>
+          <td class="num">${feeCell}</td>
+          <td class="num">${money(wage)}</td>
+          <td><button class="mini" data-action="promote:${p.id}" ${disabled ? 'disabled' : ''} title="${tip}">PROMOTE</button></td>
+        </tr>`;
+      })
+      .join('') || '<tr><td colspan="8" class="muted">No academy prospects left this season.</td></tr>';
+
+  return `<div class="camp-layout">
+    <div class="camp-col">
       <div class="panel">
-        <h2>TEAM TRAINING POINTS — ${used} / ${TEAM_TRAINING_POINTS} ASSIGNED</h2>
+        <h2>TEAM TRAINING POINTS — ${used} / ${cap} ASSIGNED</h2>
         <div class="muted small" style="margin-bottom:6px">Set it once — points apply every week until you change them. ${free} point(s) still free.</div>
         ${teamRows}
+        <div class="tp-stage">
+          <div class="tp-stage-row">
+            <b>EXTRA TRAINING POINTS</b>
+            <span class="muted small">${money(EXTRA_TRAINING_POINT_COST)} each · permanent for this run. Stage points, then CONFIRM — nothing is charged before that.</span>
+          </div>
+          <div class="tp-stage-row">
+            <span class="train-controls">
+              <button class="mini" data-action="tp-sub" ${stagedTp <= 0 ? 'disabled' : ''} title="Remove one staged point">-1</button>
+              <span class="train-pts mono">${stagedTp}</span>
+              <button class="mini" data-action="tp-add" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
+                stagedTp >= maxTp
+                  ? `Team budget (${money(state.budget)}) cannot cover another ${money(EXTRA_TRAINING_POINT_COST)} point`
+                  : `Stage +1 extra training point (${money(EXTRA_TRAINING_POINT_COST)})`
+              }">+1</button>
+              <button class="mini" data-action="tp-add5" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
+                stagedTp >= maxTp
+                  ? `Team budget (${money(state.budget)}) cannot cover more points`
+                  : `Stage +5 extra training points (${money(EXTRA_TRAINING_POINT_COST * 5)})`
+              }">+5</button>
+              <button class="mini" data-action="tp-reset" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard every staged point — zero charge">RESET</button>
+            </span>
+          </div>
+          <div class="attr-cost mono">${stagedTp} POINT(S) STAGED · COST ${money(tpCost)} FROM THE TEAM BUDGET (${money(state.budget)}) · REMAINING ${money(state.budget - tpCost)}</div>
+          <div class="attr-actions">
+            <button data-action="tp-confirm" ${tpAfford ? '' : 'disabled'} title="Buy the staged extra training points in one debit">CONFIRM</button>
+            <button data-action="tp-cancel" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard the staged points — no budget change">CANCEL</button>
+            ${maxTp === 0 ? '<span class="attr-warn">TEAM BUDGET TOO LOW FOR AN EXTRA POINT</span>' : ''}
+          </div>
+        </div>
         <div class="muted small">At 100% every fit player in the squad gains the category's attribute.</div>
       </div>
-    </div>
-    <div class="col">
       <div class="panel">
-        <h2>INDIVIDUAL FOCUS — UP TO 3 PLAYERS, 2 ATTRIBUTES EACH</h2>
+        <h2>INDIVIDUAL FOCUS — UP TO ${MAX_INDIVIDUAL_PROGRAMS} PLAYERS, 2 ATTRIBUTES EACH</h2>
         ${individualRows}
         <div class="muted small">Runs every week automatically. Young players can jump +2. Goalkeepers train Reflexes, Handling and Positioning instead of outfield drills. Pushing a player under 55 fitness risks a training-ground injury.</div>
+      </div>
+      <div class="panel attr-panel">
+        <h2>ATTRIBUTE TRAINING (STAGED)</h2>
+        <div class="muted small" style="margin-bottom:6px">Buy permanent attribute points from the team budget (${money(ATTR_POINT_COST)} per point). Staged points only preview the OVR — nothing is charged until APPLY. RESET cancels the staged points for free.</div>
+        <div class="row attr-pick-row">
+          <label>PLAYER <select data-change="attr-player">${attrPlayerOpts}</select></label>
+          <span class="attr-ovr">CURRENT / PREVIEW OVR: ${attrOvrPreview}</span>
+        </div>
+        <div class="attr-grid">${attrRows}</div>
+        ${attrCostLine}
+        <div class="attr-actions">
+          <button data-action="attr-apply" ${attrApplyDisabled ? 'disabled' : ''} title="Commit the staged points, debit the team budget and update the player">APPLY</button>
+          <button data-action="attr-reset" ${stagedPoints === 0 ? 'disabled' : ''} title="Discard every staged point — zero charge">RESET / CANCEL</button>
+          ${!attrAfford ? '<span class="attr-warn">TEAM BUDGET TOO LOW FOR THIS STAGE</span>' : ''}
+        </div>
+      </div>
+    </div>
+    <div class="camp-col">
+      <div class="panel">
+        <h2>RECOVERY &amp; MORALE — TRAINING CAMP BASE</h2>
+        <div class="muted small" style="margin-bottom:6px">Paid sessions come out of the team budget (${money(state.budget)}) and are logged under Recovery &amp; Camp in the Overview ledger. Book as often as the team budget allows — a session nobody needs is never charged.</div>
+        ${campRows}
+        <div class="camp-subhead">SINGLE-PLAYER PHYSIO — ${money(PHYSIO_ONE_COST)} EACH</div>
+        <div class="muted small" style="margin-bottom:4px">Targeted physio table for one tired player (+18 FIT, capped at 100). No charge if he is already at full fitness or out injured.</div>
+        ${physioHtml}
+      </div>
+      <div class="panel progress-panel">
+        <h2>SQUAD PROGRESS — OVR DELTA (${squadDelta > 0 ? `+${squadDelta}` : squadDelta})</h2>
+        <div class="muted small" style="margin-bottom:4px">Baseline OVR when you took over vs current OVR — gains from team focus, individual focus and paid attribute training. Climbers are highlighted.</div>
+        <div class="table-scroll progress-scroll">
+          <table class="grid progress-table">
+            <thead><tr><th>POS</th><th>PLAYER</th><th class="num">BASELINE → NOW</th><th class="num">DELTA</th></tr></thead>
+            <tbody>${progressRows}</tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel academy-panel">
+        <h2>ACADEMY — YOUTH PROSPECTS (${academy.length})</h2>
+        <div class="muted small" style="margin-bottom:4px">Ten prospects a season, aged 16–18, balanced across GK / DEF / MID / ATT. Most are realistic youth-team standard; a rare wonderkid can hide in the pool. PROMOTE signs a formal youth contract: a signing fee (Transfer fees ledger) plus a weekly salary (Salaries ledger). The pool only re-rolls next season.</div>
+        ${waiverBanner}
+        <table class="grid academy-table">
+          <thead><tr><th>POS</th><th>PLAYER</th><th>NAT</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">SIGNING FEE</th><th class="num">SALARY</th><th></th></tr></thead>
+          <tbody>${academyRows}</tbody>
+        </table>
       </div>
     </div>
   </div>`;
@@ -1401,6 +1865,16 @@ function dialogHtml(): string {
     buttons =
       '<button class="big-btn" data-action="accept-contract">ACCEPT CONTRACT</button>' +
       '<button data-action="new-offer">NEW OFFER</button>';
+  } else if (dlg.kind === 'release') {
+    title = `RELEASE PLAYER — ${dlg.name}`;
+    icon = 'warn';
+    const player = currentClub(state).squad.find((x) => x.id === dlg.playerId);
+    const penalty = player ? releasePenalty(player) : Math.round(dlg.value * RELEASE_PENALTY_RATE);
+    const remaining = state.budget - penalty;
+    body = `<div><b>${esc(dlg.name)}</b> will be released to the free agents pool and his squad slot is freed.</div>
+      <div style="margin-top:8px">Value <b>${money(dlg.value)}</b> · ${Math.round(RELEASE_PENALTY_RATE * 100)}% release penalty <b>${money(penalty)}</b> out of your ${money(state.budget)} team budget → <b>${money(remaining)}</b> remaining.</div>
+      <div class="muted" style="margin-top:8px">The penalty is logged under <b>Release penalties</b> in the Overview Money Movements ledger.</div>`;
+    buttons = '<button data-action="release-confirm">RELEASE</button><button data-action="dialog-close">CANCEL</button>';
   } else if (dlg.kind === 'makeoffer') {
     title = `MAKE OFFER \u2014 ${dlg.name}`;
     icon = 'info';
@@ -1413,7 +1887,7 @@ function dialogHtml(): string {
     const affordable = Math.max(lo + 10, state.budget - salary);
     const hi = Math.max(lo + 10, Math.round(Math.min(Math.max(value * 2.2, lo + 10), affordable) / 10) * 10);
     const initial = clampNum(fee, lo, hi);
-    body = `<div>Transfer fee <b>${money(initial)}</b>${initial !== value ? ` <span class="muted">(market value ${money(value)})</span>` : ''} · Salary <b>${money(salary)}</b> · Budget <b>${money(state.budget)}</b></div>
+    body = `<div>Transfer fee <b>${money(initial)}</b>${initial !== value ? ` <span class="muted">(market value ${money(value)})</span>` : ''} · Salary <b>${money(salary)}</b> · Team budget <b>${money(state.budget)}</b></div>
       <div class="slider-row">
         <input id="offer-fee-slider" type="range" min="${lo}" max="${hi}" step="10" value="${initial}">
         <div class="mono offer-readout" id="offer-fee-live">FEE ${money(initial)} + SALARY ${money(salary)} = ${money(initial + salary)} — REMAINING ${money(state.budget - initial - salary)}</div>
@@ -1449,15 +1923,15 @@ function dialogHtml(): string {
     const initial = clampNum(Math.round(dlg.baseSalary / 5) * 5, lo, hi);
     const noteHtml = dlg.note ? `<div class="warn-box"><b>AGENT:</b> ${esc(dlg.note)}</div>` : '';
     body = `<div>${feeLine} Original salary was <b>${money(dlg.baseSalary)}</b>; ${esc(dlg.name)}'s agent now wants <b>${money(dlg.salary)}</b>.</div>
-      <div style="margin-top:8px">Total outlay <b>${money(dlg.fee + dlg.salary)}</b> from a ${money(state.budget)} budget → <b>${money(state.budget - dlg.fee - dlg.salary)}</b> remaining.</div>
+      <div style="margin-top:8px">Total outlay <b>${money(dlg.fee + dlg.salary)}</b> from a ${money(state.budget)} team budget → <b>${money(state.budget - dlg.fee - dlg.salary)}</b> remaining.</div>
       ${noteHtml}
       <div class="slider-row">
         <input id="wage-slider" type="range" min="${lo}" max="${hi}" step="5" value="${initial}">
         <div class="mono offer-readout" id="wage-live">OFFER ${money(initial)} SALARY — TOTAL ${money(dlg.fee + initial)} — REMAINING ${money(state.budget - dlg.fee - initial)}</div>
       </div>
-      <div class="muted" style="margin-top:8px">ACCEPT TERMS pays the agent's demand. Or slide a lower wage and OFFER WAGE: close and he accepts, middling and he counters, too low and his agent walks away. No fee is paid if the deal collapses.</div>`;
+      <div class="muted" style="margin-top:8px">ACCEPT TERMS pays the agent's demand. Or slide a lower salary and OFFER SALARY: close and he accepts, middling and he counters, too low and his agent walks away. No fee is paid if the deal collapses.</div>`;
     buttons =
-      '<button data-action="terms-accept">ACCEPT TERMS</button><button data-action="terms-wage">OFFER WAGE</button><button data-action="terms-walk">WALK AWAY</button>';
+      '<button data-action="terms-accept">ACCEPT TERMS</button><button data-action="terms-wage">OFFER SALARY</button><button data-action="terms-walk">WALK AWAY</button>';
   }
   const wide = dlg.kind === 'offer' ? ' dialog-offer' : '';
   return `<div class="modal-backdrop"><div class="dialog${wide}">
@@ -1473,7 +1947,7 @@ function offerBodyHtml(): string {
   const pos = positionOf(state.league.table, state.clubId);
   const row = rowOf(state.league.table, state.clubId);
   const fromSafety = pointsToSafety(state);
-  const mood = cityMoodOf(state.moodValue);
+  const mood = fansMoodOf(state.fansMood);
   const rng = new RNG(mixSeed(state.seed, 4242, 17));
   const brief = presidentBriefing(rng, {
     clubName: club.name,
@@ -1487,8 +1961,8 @@ function offerBodyHtml(): string {
   });
   const fact = (k: string, v: string): string => `<tr><th>${k}</th><td class="mono">${v}</td></tr>`;
   const budgetCell = ui.budgetRevealed
-    ? `<span class="budget-cell"><b class="mono">${money(state.budget)}</b> <button class="mini budget-toggle" data-action="toggle-budget" title="Mask the starting transfer budget again">HIDE</button></span>`
-    : `<span class="budget-cell"><span class="budget-mask" aria-label="Transfer budget hidden">£?,???</span> <button class="mini budget-toggle" data-action="toggle-budget" title="Reveal the starting transfer budget for this roll">SHOW</button></span>`;
+    ? `<span class="budget-cell"><b class="mono">${money(state.budget)}</b> <button class="mini budget-toggle" data-action="toggle-budget" title="Mask the starting team budget again">HIDE</button></span>`
+    : `<span class="budget-cell"><span class="budget-mask" aria-label="Team budget hidden">£?,???</span> <button class="mini budget-toggle" data-action="toggle-budget" title="Reveal the starting team budget for this roll">SHOW</button></span>`;
   return `<div class="offer">
     <div class="offer-letter">
       <div class="offer-greeting">${esc(brief.greeting)}</div>
@@ -1498,8 +1972,8 @@ function offerBodyHtml(): string {
     <table class="grid offer-facts">
       ${fact('LEAGUE POSITION', `${ordinal(pos)} of 20`)}
       ${fact('POINTS FROM SAFETY', `${fromSafety > 0 ? '+' : ''}${fromSafety}`)}
-      <tr><th>TRANSFER BUDGET</th><td class="mono">${budgetCell}</td></tr>
-      ${fact('CITY MOOD', mood)}
+      <tr><th>TEAM BUDGET</th><td class="mono">${budgetCell}</td></tr>
+      ${fact('FANS MOOD', mood)}
       ${fact('BOARD TRUST', `${state.boardTrust}%`)}
       ${fact('REALISTIC SURVIVAL ODDS', `${brief.oddsPct}%`)}
     </table>
@@ -1508,8 +1982,9 @@ function offerBodyHtml(): string {
 
 function deadlineBody(): string {
   const club = currentClub(state);
-  const resolved = resolveXI(club, state.startingXI, state.formation);
+  const resolved = resolveXI(club, state.startingXI, state.formation, true);
   const xiIds = new Set(resolved.xi.map((p) => p.id));
+  const benchIds = new Set(refillBench(club.squad, state.startingXI, state.bench));
   const specials = state.freeAgents.filter((p) => state.deadlineSpecials.includes(p.id));
   let html = '<div><b>The window slams shut at midnight. Decide now.</b></div>';
   if (state.offers.length === 0) {
@@ -1521,17 +1996,19 @@ function deadlineBody(): string {
       const p = club.squad.find((x) => x.id === o.playerId);
       if (!p) continue;
       const buyer = teamById(state.league, o.fromClubId);
-      html += `<tr><td>${p.name} ${xiTag(p, xiIds)}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
+      html += `<tr><td>${p.name} ${xiTag(p, xiIds, benchIds)}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
         <td><button data-action="offer-accept:${o.id}">ACCEPT</button> <button data-action="offer-counter:${o.id}">COUNTER</button> <button data-action="offer-reject:${o.id}">REJECT</button></td></tr>`;
     }
     html += '</tbody></table>';
   }
   if (specials.length > 0) {
     html +=
-      '<table class="grid dialog-list"><thead><tr><th>VETERAN</th><th>POS</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">WAGE</th><th></th></tr></thead><tbody>';
+      '<table class="grid dialog-list"><thead><tr><th>VETERAN</th><th>POS</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">SALARY</th><th></th></tr></thead><tbody>';
     for (const p of specials) {
-      html += `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.age}</td><td class="num">${p.ovr}</td><td class="num">${money(transferSalary(p))}/wk</td>
-        <td><button data-action="sign:${p.id}">SIGN</button></td></tr>`;
+      const blacklisted = p.blacklisted === true;
+      const blacklistTip = releasedBlacklistText();
+      html += `<tr><td>${p.name}${blacklisted ? ` <span class="badge-refuses" title="${blacklistTip}">BLACKLISTED</span>` : ''}</td><td>${p.pos}</td><td class="num">${p.age}</td><td class="num">${p.ovr}</td><td class="num">${money(transferSalary(p))}/wk</td>
+        <td><button data-action="sign:${p.id}" ${blacklisted ? `disabled title="${blacklistTip}"` : ''}>SIGN</button></td></tr>`;
     }
     html += '</tbody></table>';
   }
@@ -1594,6 +2071,7 @@ function handleChange(rawKey: string, value: string): void {
       const club = currentClub(state);
       state.startingXI = remapStartingXI(club, state.startingXI, state.formation, next);
       state.formation = next;
+      state.bench = refillBench(club.squad, state.startingXI, state.bench);
       ui.selSlot = null;
       ui.benchSel = null;
       ui.assistLog = [];
@@ -1636,6 +2114,15 @@ function handleChange(rawKey: string, value: string): void {
       persist();
       render();
       return;
+    case 'physio-pick':
+      ui.physioSel = value;
+      render();
+      return;
+    case 'attr-player':
+      ui.attrPlayerId = value === '' ? null : value;
+      ui.attrStaged = {};
+      render();
+      return;
     default:
       return;
   }
@@ -1669,22 +2156,26 @@ function handleAction(action: string): void {
       ui.targetId = null;
       render();
       return;
-    case 'train-ignore':
-      ui.trainingReminderIgnored = true;
-      render();
-      return;
     case 'dismiss-scandal':
       ui.scandalSeen = true;
       render();
       return;
-    case 'close-lineup-notes': {
-      const club = currentClub(state);
-      ui.lineupNotesClosed = resolveXI(club, state.startingXI, state.formation).warnings.join('|');
+    case 'postit-dismiss': {
+      const id = decodeURIComponent(arg);
+      const scope = postItScope();
+      // Keep only the current season/matchday scope so dismissed cards stay closed until the next matchday.
+      ui.postItDismissed = ui.postItDismissed.filter((k) => k.startsWith(scope));
+      const key = `${scope}${id}`;
+      if (!ui.postItDismissed.includes(key)) ui.postItDismissed.push(key);
       render();
       return;
     }
     case 'close-free-cap-alert':
       ui.freeCapAlertClosed = `${state.season}|${isWindowOpen(state)}|${freeAgentSigningsUsed(state)}`;
+      render();
+      return;
+    case 'close-squad-full-alert':
+      ui.squadFullAlertClosed = `${state.season}|${isWindowOpen(state)}|${currentClub(state).squad.length}`;
       render();
       return;
     case 'crt':
@@ -1705,6 +2196,17 @@ function handleAction(action: string): void {
     case 'bench':
       selectBench(arg);
       return;
+    case 'to-sub':
+      if (state.startingXI.includes(arg)) swapStarterWithSub(arg);
+      else moveReserveToBench(arg);
+      return;
+    case 'to-res':
+      if (state.startingXI.includes(arg)) swapStarterWithReserve(arg);
+      else dropSubToReserve(arg);
+      return;
+    case 'to-xi':
+      promoteToXI(arg);
+      return;
     case 'pick':
       pickPlayer(arg);
       return;
@@ -1717,6 +2219,16 @@ function handleAction(action: string): void {
       render();
       return;
     case 'release': {
+      const p = currentClub(state).squad.find((x) => x.id === arg);
+      if (!p) return;
+      ui.dialog = { kind: 'release', playerId: p.id, name: p.name, value: p.value };
+      render();
+      return;
+    }
+    case 'release-confirm': {
+      const dlg = ui.dialog;
+      if (!dlg || dlg.kind !== 'release') return;
+      const arg = dlg.playerId;
       const text = releasePlayer(state, arg);
       persist();
       ui.selSlot = null;
@@ -1727,6 +2239,14 @@ function handleAction(action: string): void {
       render();
       return;
     }
+    case 'fix-xi':
+      ui.dialog = null;
+      ui.tab = 'squad';
+      ui.selSlot = null;
+      ui.benchSel = null;
+      ui.targetId = null;
+      render();
+      return;
     case 'assist-accept':
       acceptSuggestion(arg);
       return;
@@ -1746,8 +2266,70 @@ function handleAction(action: string): void {
       render();
       return;
     }
+    case 'camp': {
+      const text = bookCampSession(state, arg);
+      persist();
+      ui.dialog = okDialog('TRAINING CAMP', 'info', esc(text));
+      render();
+      return;
+    }
+    case 'physio-do': {
+      if (!ui.physioSel) {
+        ui.dialog = okDialog('PLAYER PHYSIO', 'warn', 'Pick a player from the dropdown first.');
+        render();
+        return;
+      }
+      const text = physioOne(state, ui.physioSel);
+      persist();
+      ui.dialog = okDialog('PLAYER PHYSIO', 'info', esc(text));
+      render();
+      return;
+    }
+    case 'promote': {
+      const text = promoteAcademyProspect(state, arg);
+      persist();
+      ui.dialog = okDialog('ACADEMY PROMOTION', text.startsWith('ACADEMY PROMOTION:') ? 'info' : 'warn', esc(text));
+      render();
+      return;
+    }
+    case 'attr-add':
+    case 'attr-add2': {
+      if (!ui.attrPlayerId) return;
+      const club = currentClub(state);
+      const p = club.squad.find((x) => x.id === ui.attrPlayerId);
+      if (!p) return;
+      const key = arg as AttrKey;
+      if (!trainingKeysFor(p.pos === 'GK').includes(key)) return;
+      const cur = Math.max(0, ui.attrStaged[key] ?? 0);
+      const room = 99 - p.attrs[key];
+      const add = head === 'attr-add2' ? 2 : 1;
+      ui.attrStaged[key] = Math.min(room, cur + add);
+      render();
+      return;
+    }
+    case 'attr-sub': {
+      const key = arg as AttrKey;
+      const cur = Math.max(0, ui.attrStaged[key] ?? 0);
+      if (cur <= 1) delete ui.attrStaged[key];
+      else ui.attrStaged[key] = cur - 1;
+      render();
+      return;
+    }
+    case 'attr-reset':
+      ui.attrStaged = {};
+      render();
+      return;
+    case 'attr-apply': {
+      if (!ui.attrPlayerId) return;
+      const text = applyAttributeTraining(state, ui.attrPlayerId, ui.attrStaged);
+      persist();
+      ui.attrStaged = {};
+      ui.dialog = okDialog('ATTRIBUTE TRAINING', text.startsWith('ATTRIBUTE TRAINING:') ? 'info' : 'warn', esc(text));
+      render();
+      return;
+    }
     case 'sort': {
-      const key: TargetSort = arg === 'ovr' ? 'ovr' : 'value';
+      const key: TargetSort = arg === 'ovr' ? 'ovr' : arg === 'salary' ? 'salary' : arg === 'age' ? 'age' : 'value';
       if (ui.filter.sort === key) ui.filter.dir = ui.filter.dir === 'asc' ? 'desc' : 'asc';
       else {
         ui.filter.sort = key;
@@ -1757,6 +2339,7 @@ function handleAction(action: string): void {
       return;
     }
     case 'accept-contract':
+      ui.offerAccepted = true;
       ui.dialog = null;
       nextDialog();
       render();
@@ -1844,6 +2427,47 @@ function handleAction(action: string): void {
       persist();
       render();
       return;
+    case 'tp-add':
+    case 'tp-add5': {
+      const maxTp = Math.floor(state.budget / EXTRA_TRAINING_POINT_COST);
+      const cur = Math.min(Math.max(0, Math.trunc(ui.tpStaged)), maxTp);
+      const add = head === 'tp-add5' ? 5 : 1;
+      ui.tpStaged = Math.min(maxTp, cur + add);
+      render();
+      return;
+    }
+    case 'tp-sub': {
+      const maxTp = Math.floor(state.budget / EXTRA_TRAINING_POINT_COST);
+      const cur = Math.min(Math.max(0, Math.trunc(ui.tpStaged)), maxTp);
+      ui.tpStaged = Math.max(0, cur - 1);
+      render();
+      return;
+    }
+    case 'tp-reset':
+    case 'tp-cancel':
+      ui.tpStaged = 0;
+      render();
+      return;
+    case 'tp-confirm': {
+      const maxTp = Math.floor(state.budget / EXTRA_TRAINING_POINT_COST);
+      const count = Math.min(Math.max(0, Math.trunc(ui.tpStaged)), maxTp);
+      if (count <= 0) {
+        ui.tpStaged = 0;
+        render();
+        return;
+      }
+      const text = buyExtraTrainingPoint(state, count);
+      if (text.startsWith('TRAINING CAMP:')) {
+        persist();
+        ui.tpStaged = 0;
+        render();
+        return;
+      }
+      // Budget changed under the staged batch: refuse the debit and surface why.
+      ui.dialog = okDialog('TEAM TRAINING POINTS', 'warn', esc(text));
+      render();
+      return;
+    }
     case 'toggle-funds':
       ui.filter.hideOverBudget = !ui.filter.hideOverBudget;
       render();
@@ -1857,7 +2481,7 @@ function handleAction(action: string): void {
       render();
       return;
     case 'clear-filters':
-      ui.filter = { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'value', dir: 'desc', tacticOnly: false, listedOnly: false };
+      ui.filter = { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'ovr', dir: 'desc', tacticOnly: false, listedOnly: false };
       render();
       return;
     case 'makeoffer': {
@@ -1961,7 +2585,7 @@ function handleAction(action: string): void {
       const input = document.getElementById('wage-slider') as HTMLInputElement | null;
       const offer = input ? parseInt(input.value, 10) : NaN;
       if (!Number.isFinite(offer) || offer <= 0) {
-        ui.dialog = okDialog('INVALID WAGE', 'warn', 'Set a positive wage offer with the slider.');
+        ui.dialog = okDialog('INVALID SALARY', 'warn', 'Set a positive salary offer with the slider.');
         render();
         return;
       }
@@ -2086,7 +2710,7 @@ function jumpToTarget(playerId: string): void {
     mode: 'ALL',
     maxFee: null,
     hideOverBudget: false,
-    sort: 'value',
+    sort: 'ovr',
     dir: 'desc',
     tacticOnly: false,
     listedOnly: false,
@@ -2112,6 +2736,166 @@ function startNewRun(seed: number): void {
   render();
 }
 
+/** Keeps the stored 9-man bench legal after any team-sheet edit (squad members only, never a starter). */
+function syncBench(): void {
+  const club = currentClub(state);
+  state.bench = refillBench(club.squad, state.startingXI, state.bench);
+}
+
+/** Where a player currently sits in the 11/9/reserves split. */
+function squadSideOf(id: string): 'xi' | 'bench' | 'reserve' {
+  if (state.startingXI.includes(id)) return 'xi';
+  if (state.bench.includes(id)) return 'bench';
+  return 'reserve';
+}
+
+/** Logs a one-click team-sheet move, repairs the bench invariant and repaints. */
+function commitTeamSheet(text: string): void {
+  state.log.unshift({ date: formatDate(state.date), text });
+  ui.selSlot = null;
+  ui.benchSel = null;
+  syncBench();
+  persist();
+  render();
+}
+
+/** STARTING XI -> SUBSTITUTES: swaps the starter with the best available sub for his slot. */
+function swapStarterWithSub(id: string): void {
+  const club = currentClub(state);
+  const slots = FORMATION_LAYOUT[state.formation];
+  if (state.startingXI.length !== slots.length) return;
+  syncBench();
+  const slot = state.startingXI.indexOf(id);
+  const out = club.squad.find((p) => p.id === id);
+  if (slot < 0 || !out) return;
+  const slotPos = slots[slot].pos;
+  const gkSlot = slotPos === 'GK';
+  // Prefer an available sub, but fall back to any bench player so injured/suspended/sent-off legs
+  // (including a back-up keeper) can still be moved and the bench seat never gets stranded.
+  const pool = state.bench
+    .map((bid) => club.squad.find((p) => p.id === bid) ?? null)
+    .filter((p): p is Player => p !== null)
+    .filter((p) => (gkSlot ? p.pos === 'GK' : p.pos !== 'GK'))
+    .sort((a, b) => slotOvr(b, slotPos) - slotOvr(a, slotPos));
+  const fitPool = pool.filter((p) => p.injuredWeeks === 0 && p.suspendedMatches === 0 && !p.suspendedUntilSeasonEnd);
+  const incoming = fitPool[0] ?? pool[0] ?? null;
+  if (!incoming) return;
+  state.startingXI[slot] = incoming.id;
+  state.bench = state.bench.map((bid) => (bid === incoming.id ? id : bid));
+  commitTeamSheet(
+    `TEAM SHEET: ${incoming.name} (${incoming.pos}) swaps in for ${out.name} (${slotPos}); ${out.name} drops to the substitutes’ bench.`,
+  );
+}
+
+/** STARTING XI -> RESERVES: swaps the starter with the best available reserve for his slot. */
+function swapStarterWithReserve(id: string): void {
+  const club = currentClub(state);
+  const slots = FORMATION_LAYOUT[state.formation];
+  if (state.startingXI.length !== slots.length) return;
+  syncBench();
+  const slot = state.startingXI.indexOf(id);
+  const out = club.squad.find((p) => p.id === id);
+  if (slot < 0 || !out) return;
+  const slotPos = slots[slot].pos;
+  const gkSlot = slotPos === 'GK';
+  const xiIds = new Set(state.startingXI.filter((x): x is string => typeof x === 'string' && x.length > 0));
+  const benchSet = new Set(state.bench);
+  // Prefer an available reserve, but fall back to any reserve so nobody is stranded by status.
+  const pool = club.squad
+    .filter((p) => !xiIds.has(p.id) && !benchSet.has(p.id))
+    .filter((p) => (gkSlot ? p.pos === 'GK' : p.pos !== 'GK'))
+    .sort((a, b) => slotOvr(b, slotPos) - slotOvr(a, slotPos));
+  const fitPool = pool.filter((p) => p.injuredWeeks === 0 && p.suspendedMatches === 0 && !p.suspendedUntilSeasonEnd);
+  const incoming = fitPool[0] ?? pool[0] ?? null;
+  if (!incoming) return;
+  state.startingXI[slot] = incoming.id;
+  commitTeamSheet(
+    `TEAM SHEET: reserve ${incoming.name} (${incoming.pos}) swaps in for ${out.name} (${slotPos}); ${out.name} drops to the reserves.`,
+  );
+}
+
+/** RESERVES -> SUBSTITUTES: adds to the bench, or swaps with the weakest sub when the bench is full. */
+function moveReserveToBench(id: string): void {
+  const club = currentClub(state);
+  const p = club.squad.find((x) => x.id === id);
+  if (!p) return;
+  syncBench();
+  if (squadSideOf(id) !== 'reserve') return;
+  if (state.bench.length < BENCH_SIZE) {
+    state.bench.push(id);
+    commitTeamSheet(`TEAM SHEET: ${p.name} (${p.pos}) moves from the reserves onto the substitutes’ bench.`);
+    return;
+  }
+  const weakest =
+    state.bench
+      .map((bid) => club.squad.find((x) => x.id === bid) ?? null)
+      .filter((x): x is Player => x !== null)
+      .sort((a, b) => a.ovr - b.ovr)[0] ?? null;
+  if (!weakest) return;
+  state.bench = state.bench.map((bid) => (bid === weakest.id ? id : bid));
+  commitTeamSheet(
+    `TEAM SHEET: ${p.name} (${p.pos}) takes the last bench place from ${weakest.name}, who drops to the reserves.`,
+  );
+}
+
+/** SUBSTITUTES -> RESERVES: drops the sub off the bench so he gets no match minutes. */
+function dropSubToReserve(id: string): void {
+  const club = currentClub(state);
+  const p = club.squad.find((x) => x.id === id);
+  if (!p) return;
+  syncBench();
+  if (!state.bench.includes(id)) return;
+  state.bench = state.bench.filter((bid) => bid !== id);
+  commitTeamSheet(`TEAM SHEET: ${p.name} (${p.pos}) drops to the reserves — guaranteed 0 match minutes.`);
+}
+
+/** BENCH <-> RESERVES: swaps the bench player and the reserve directly, keeping the bench seat filled. */
+function swapBenchWithReserve(benchId: string, reserveId: string): void {
+  const club = currentClub(state);
+  const benchPlayer = club.squad.find((x) => x.id === benchId);
+  const reserve = club.squad.find((x) => x.id === reserveId);
+  if (!benchPlayer || !reserve) return;
+  syncBench();
+  if (!state.bench.includes(benchId) || squadSideOf(reserveId) !== 'reserve') return;
+  state.bench = replaceBenchSeat(state.bench, benchId, reserveId);
+  commitTeamSheet(
+    `TEAM SHEET: ${reserve.name} (${reserve.pos}) swaps places with ${benchPlayer.name} (${benchPlayer.pos}) — ${reserve.name} joins the substitutes’ bench and ${benchPlayer.name} drops to the reserves.`,
+  );
+}
+
+/** SUBSTITUTES / RESERVES -> STARTING XI: one-click swap into his best starting slot. */
+function promoteToXI(id: string): void {
+  const club = currentClub(state);
+  const p = club.squad.find((x) => x.id === id);
+  if (!p) return;
+  const slots = FORMATION_LAYOUT[state.formation];
+  if (state.startingXI.length !== slots.length) {
+    state.startingXI = Array(slots.length).fill(null);
+  }
+  if (state.startingXI.includes(id)) return;
+  syncBench();
+  const slot = suggestSlotFor(p);
+  if (slot === null) return;
+  const outId = state.startingXI[slot] ?? null;
+  const out = outId ? club.squad.find((x) => x.id === outId) ?? null : null;
+  const benchIdx = state.bench.indexOf(id);
+  const slotPos = slots[slot].pos;
+  state.startingXI[slot] = id;
+  if (benchIdx >= 0 && outId) {
+    // Bench swap: the displaced starter takes the promoted substitute's bench seat.
+    state.bench[benchIdx] = outId;
+    commitTeamSheet(
+      `TEAM SHEET: ${p.name} (${p.pos}) swaps into the XI for ${out ? out.name : 'the starter'} (${slotPos}); ${
+        out ? out.name : 'the starter'
+      } drops to the substitutes’ bench.`,
+    );
+    return;
+  }
+  commitTeamSheet(
+    `TEAM SHEET: ${p.name} (${p.pos}) comes into the XI for the ${slotPos} slot${out ? `; ${out.name} drops to the reserves` : ''}.`,
+  );
+}
+
 /** Picks a player into a tactics slot (defaults to the selected slot), swapping if already in the XI. */
 function pickPlayer(playerId: string, slotArg?: number): void {
   const slot = slotArg ?? ui.selSlot;
@@ -2127,17 +2911,24 @@ function pickPlayer(playerId: string, slotArg?: number): void {
     render();
     return;
   }
+  const displaced = state.startingXI[slot] ?? null;
   if (other >= 0) {
-    const tmp = state.startingXI[slot];
     state.startingXI[slot] = playerId;
-    state.startingXI[other] = tmp;
+    state.startingXI[other] = displaced;
   } else {
     state.startingXI[slot] = playerId;
+    // Bench player into the XI (e.g. replacing an injured starter): the displaced starter takes
+    // his bench seat before sanitiseBench() runs, so the 9-man bench never loses a slot and
+    // nobody is silently dumped into the reserves.
+    if (displaced !== null && state.bench.includes(playerId)) {
+      state.bench = replaceBenchSeat(state.bench, playerId, displaced);
+    }
   }
   const p = club.squad.find((x) => x.id === playerId);
   if (p) state.log.unshift({ date: formatDate(state.date), text: `TEAM SHEET: ${p.name} (${p.pos}) comes into the XI for the ${FORMATION_LAYOUT[state.formation][slot].pos} slot.` });
   ui.selSlot = null;
   ui.benchSel = null;
+  syncBench();
   persist();
   render();
 }
@@ -2150,13 +2941,25 @@ function pickPlayer(playerId: string, slotArg?: number): void {
 function selectBench(playerId: string): void {
   const club = currentClub(state);
   const p = club.squad.find((x) => x.id === playerId);
-  if (!p || p.injuredWeeks > 0 || p.suspendedMatches > 0 || p.suspendedUntilSeasonEnd) return;
+  if (!p) return;
   if (ui.benchSel !== null) {
-    // Already staging a sub: clicking another sub re-stages with that player's best slot.
-    const newSlot = suggestSlotFor(p);
-    if (newSlot === null) return;
+    // Staged player: clicking the opposite list swaps bench and reserve directly; clicking the
+    // same list re-stages with that player's best pitch slot.
+    const stagedSide = squadSideOf(ui.benchSel);
+    const clickedSide = squadSideOf(playerId);
+    if (
+      (stagedSide === 'bench' && clickedSide === 'reserve') ||
+      (stagedSide === 'reserve' && clickedSide === 'bench')
+    ) {
+      const benchId = stagedSide === 'bench' ? ui.benchSel : playerId;
+      const reserveId = stagedSide === 'bench' ? playerId : ui.benchSel;
+      swapBenchWithReserve(benchId, reserveId);
+      return;
+    }
+    // No pitch slot fits (e.g. a role the formation does not use): still stage the player so
+    // bench <-> reserves swaps remain possible instead of stranding him.
     ui.benchSel = playerId;
-    ui.selSlot = newSlot;
+    ui.selSlot = suggestSlotFor(p);
     render();
     return;
   }
@@ -2164,10 +2967,8 @@ function selectBench(playerId: string): void {
     pickPlayer(playerId, ui.selSlot);
     return;
   }
-  const slot = suggestSlotFor(p);
-  if (slot === null) return;
   ui.benchSel = playerId;
-  ui.selSlot = slot;
+  ui.selSlot = suggestSlotFor(p);
   render();
 }
 
@@ -2181,7 +2982,7 @@ function suggestionTarget(arg: string): { slot: number; inId: string } | null {
   return { slot, inId };
 }
 
-/** Applies one assistant manager recommendation from the current batch. */
+/** Applies one advisory tip to the team sheet — the manager's explicit choice, never automatic. */
 function acceptSuggestion(arg: string): void {
   const pick = suggestionTarget(arg);
   if (!pick) return;
@@ -2211,11 +3012,12 @@ function acceptSuggestion(arg: string): void {
     ...ui.assistLog.filter((e) => e.key !== s.key),
     { key: s.key, text: s.text, status: 'ACCEPTED', slot: s.slot, outId: s.outId, inId: s.inId },
   ];
+  syncBench();
   persist();
   render();
 }
 
-/** Dismisses one assistant recommendation, keeping it visible with a REJECTED badge. */
+/** Dismisses one advisory tip, keeping it visible with a REJECTED badge. */
 function rejectSuggestion(arg: string): void {
   const pick = suggestionTarget(arg);
   if (!pick) return;
@@ -2230,7 +3032,7 @@ function rejectSuggestion(arg: string): void {
   render();
 }
 
-/** ACCEPT ALL / REJECT ALL: resolves every pending recommendation in one click. */
+/** ACCEPT ALL / REJECT ALL: resolves every pending advisory tip in one click. */
 function resolveAllSuggestions(accept: boolean): void {
   const club = currentClub(state);
   const current = assistantSwaps(club, state.startingXI, state.formation);
@@ -2258,6 +3060,7 @@ function resolveAllSuggestions(accept: boolean): void {
     }
     ui.selSlot = null;
     ui.benchSel = null;
+    syncBench();
     persist();
   }
   for (const s of pending) {
@@ -2287,12 +3090,22 @@ function clearSlot(): void {
   }
   state.startingXI[slot] = null;
   ui.selSlot = null;
+  syncBench();
   persist();
   render();
 }
 
+/** Stops the next match while any picked starter is injured, suspended or banned. */
+function xiBlocked(club: Team): boolean {
+  if (startingXIProblems(club, state.startingXI, state.formation).length === 0) return false;
+  ui.dialog = xiProblemDialog(club);
+  render();
+  return true;
+}
+
 function startFullSim(): void {
   if (state.verdict) return;
+  if (xiBlocked(currentClub(state))) return;
   const session = beginMatchday(state, true);
   tickSession(session, 200);
   const live = session.live[session.playerIndex];
@@ -2302,10 +3115,10 @@ function startFullSim(): void {
     .map((m) => esc(`${m.home.short} ${m.home.score}-${m.away.score} ${m.away.short}`))
     .join('<br>');
   finishMatchday(state, session);
-  ui.assistLog = [];
-  ui.assistShown = [];
   ui.selSlot = null;
   ui.benchSel = null;
+  ui.assistLog = [];
+  ui.assistShown = [];
   persist();
   ui.dialog = okDialog('FULL TIME', 'info', `<b>${headline}</b><br><br><b>ELSEWHERE</b><br>${others}`);
   render();
@@ -2314,18 +3127,26 @@ function startFullSim(): void {
 /** Fast-forwards every remaining fixture of the season once relegation is mathematically impossible. */
 function simulateSeasonEnd(): void {
   if (state.verdict) return;
+  const club = currentClub(state);
+  if (xiBlocked(club)) return;
   simulateToSeasonEnd(state);
-  ui.assistLog = [];
-  ui.assistShown = [];
   ui.selSlot = null;
   ui.benchSel = null;
+  ui.assistLog = [];
+  ui.assistShown = [];
   persist();
-  nextDialog();
+  // A new injury, suspension or ban stops the run early: the XI needs manual repair.
+  if (!state.verdict && startingXIProblems(club, state.startingXI, state.formation).length > 0) {
+    ui.dialog = xiProblemDialog(club);
+  } else {
+    nextDialog();
+  }
   render();
 }
 
 function startWatch(): void {
   if (state.verdict) return;
+  if (xiBlocked(currentClub(state))) return;
   ui.session = beginMatchday(state, false);
   ui.paused = false;
   ui.speed = 1;
@@ -2376,10 +3197,10 @@ function continueAfterMatch(): void {
   ui.session = null;
   ui.booth = null;
   ui.flash = '';
-  ui.assistLog = [];
-  ui.assistShown = [];
   ui.selSlot = null;
   ui.benchSel = null;
+  ui.assistLog = [];
+  ui.assistShown = [];
   persist();
   nextDialog();
   render();

@@ -27,7 +27,7 @@ src/
     training.ts                weekly team focus + individual focus
     drama.ts                   probabilistic dressing-room and board events
     dates.ts                   matchday calendar and window dates
-    game.ts                    run creation, matchday pipeline, verdicts, localStorage save
+    game.ts                    run creation, matchday pipeline, Training Camp sessions, verdicts, localStorage save
   ui/
     app.ts                     Win98 shell, tabs, dialogs, tactics pitch, status bar, input handling
     matchView.ts               3-panel Match Overview: cams, commentary booth, commentary, ticker

@@ -172,7 +172,7 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
           c.state.ledger.doctor += 150;
           c.player.injuredWeeks = 0;
           c.player.fitness = Math.max(c.player.fitness, 85);
-          return out(`${c.player.name} is passed fit on the spot. The specialist's \u00a3150k bill is paid once, from the transfer budget.`, {
+          return out(`${c.player.name} is passed fit on the spot. The specialist's \u00a3150k bill is paid once, from the team budget.`, {
             playerMorale: 6,
             boardTrust: -1,
           });
@@ -352,8 +352,8 @@ export const SCANDAL_EVENTS: ScandalEventDef[] = [
   },
 ];
 
-/** Per-matchday chance of a major scandal: ~22% of full 21-matchday rescue runs see one. */
-export const SCANDAL_CHANCE = 0.012;
+/** Per-matchday chance of a major scandal: roughly 1 in 3 (33%) of full 21-matchday rescue runs see one. */
+export const SCANDAL_CHANCE = 0.019;
 /** Never ban so many players that the manager is left without an XI. */
 const MIN_AVAILABLE_SQUAD = 11;
 
@@ -389,13 +389,11 @@ export function rollScandal(state: SaveState, rng: RNG): ScandalEventDef | null 
   const picked = pickScandalPlayers(state, rng, club);
   if (picked.length === 0) return null;
   const def = rng.pick(SCANDAL_EVENTS);
-  const banned = new Set(picked.map((p) => p.id));
   for (const p of picked) {
     p.suspendedUntilSeasonEnd = true;
     p.suspendedMatches = 0;
   }
-  // Clear banned players out of the team sheet so the assistant fills the gaps cleanly.
-  state.startingXI = state.startingXI.map((id) => (id && banned.has(id) ? null : id));
+  // Banned players stay on the team sheet: the manager must replace them manually before playing.
   state.scandalThisSeason = true;
   const names = picked.map((p) => `${p.name} (${p.pos})`);
   const text = def.text(names);
@@ -471,10 +469,11 @@ function applyOutcome(state: SaveState, ctx: DramaCtx, o: DramaOutcome): void {
   if (o.secondMorale !== 0 && ctx.second) ctx.second.morale = clamp(ctx.second.morale + o.secondMorale, 0, 100);
   if (o.boardTrust !== 0) state.boardTrust = clamp(state.boardTrust + o.boardTrust, 0, 100);
   if (o.mood !== 0) {
-    // Comfortably clear of the drop? The streets shrug off the noise.
+    // Comfortably clear of the drop? The terraces shrug off the noise.
     const safety = safetyMargin(state.league.table, state.clubId);
-    const swing = o.mood > 0 && safety >= 8 ? Math.ceil(o.mood * 0.25) : o.mood > 0 && safety >= 4 ? Math.ceil(o.mood * 0.5) : o.mood;
-    state.moodValue = clamp(state.moodValue + swing, 0, 100);
+    const delta = -o.mood;
+    const swing = delta < 0 && safety >= 8 ? Math.ceil(delta * 0.25) : delta < 0 && safety >= 4 ? Math.ceil(delta * 0.5) : delta;
+    state.fansMood = clamp(state.fansMood + swing, 0, 100);
   }
 }
 

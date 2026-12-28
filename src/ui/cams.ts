@@ -1,7 +1,7 @@
-import type { CityMood, LiveMatch, LiveSide } from '../engine/types';
+import type { FansMood, LiveMatch, LiveSide } from '../engine/types';
 
 /** Manager cam: 1 = winning big (ecstatic) ... 5 = losing 4+ (apocalyptic). */
-export function camTier(diff: number, isHome: boolean, preMood: CityMood): number {
+export function camTier(diff: number, isHome: boolean, preMood: FansMood): number {
   let tier: number;
   if (diff >= 2) tier = 1;
   else if (diff === 1) tier = 2;
@@ -13,10 +13,10 @@ export function camTier(diff: number, isHome: boolean, preMood: CityMood): numbe
 }
 
 /**
- * Supporter cam blends City Mood with the live scoreline:
+ * Supporter cam blends Fans Mood with the live scoreline:
  * 1 = limbs everywhere, 2 = hopeful and loud, 3 = murmurs, 4 = boos, 5 = torches out.
  */
-export function supporterTier(diff: number, preMood: CityMood): number {
+export function supporterTier(diff: number, preMood: FansMood): number {
   let base: number;
   if (diff >= 2) base = 1;
   else if (diff === 1) base = 2;
@@ -403,7 +403,7 @@ const COLOR_WIN = ['That is a proper shift. Drink it in.', 'Three points. Hide t
 const COLOR_DRAW = ['A point. Not a lot, but it is a point.', 'Two points dropped, say the fans.'];
 const COLOR_LOSS = ['Well. That was grim.', 'Nobody speak. Just get on the coach.'];
 
-const MOOD_LINES: Record<CityMood, string[]> = {
+const MOOD_LINES: Record<FansMood, string[]> = {
   CALM: ['The mood is almost pleasant. Suspiciously so.'],
   RESTLESS: ['You can hear the murmuring. They have seen this before.'],
   TENSE: ['The crowd are waiting for the first mistake.'],
