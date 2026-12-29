@@ -806,52 +806,99 @@ input[type='number'] {
   margin-right: 6px;
 }
 
-.form-chip {
-  display: inline-block;
-  width: 16px;
-  padding: 1px 0;
-  text-align: center;
+/* Round 50: Overview fixture panel — 7 Win98 boxes (5 past · next · 2 ahead). */
+.match-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  background: #c0c0c0;
+}
+
+.strip-box {
+  min-width: 0;
+  padding: 3px;
+  background: #e4e4e4;
+  color: #000000;
   font-family: 'Courier New', monospace;
-  font-weight: bold;
-  line-height: 1.3;
-  margin-right: 2px;
-  color: #ffffff;
-  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf;
-}
-
-/* Round 36: inline last-five form line directly under NEXT MATCH — no nested box. */
-.team-form {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 8px;
-}
-
-.team-form-label {
   font-size: 10px;
+  line-height: 1.3;
+  box-shadow: inset -1px -1px #000000, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
+}
+
+.strip-head {
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Current next match (slot 6 of 7): navy header tag inside a navy frame. */
+.strip-head-tag {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0 3px;
+  background: #000080;
+  color: #ffffff;
+}
+
+.strip-opp {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip-date,
+.strip-pos {
   color: #404040;
 }
 
-.team-form-chips {
+.strip-score {
+  margin-top: 2px;
+}
+
+.strip-box-next {
+  outline: 2px solid #000080;
+  outline-offset: -2px;
+}
+
+/* Played results in muted Win98 tones: green win / gold draw / red loss. */
+.strip-box-win {
+  background: #2e6f40;
+  color: #ffffff;
+}
+
+.strip-box-draw {
+  background: #c9a227;
+  color: #111111;
+}
+
+.strip-box-loss {
+  background: #8f2d2d;
+  color: #ffffff;
+}
+
+.strip-box-win .strip-date,
+.strip-box-win .strip-pos,
+.strip-box-draw .strip-date,
+.strip-box-draw .strip-pos,
+.strip-box-loss .strip-date,
+.strip-box-loss .strip-pos {
+  color: inherit;
+}
+
+.strip-actions {
   display: flex;
-  align-items: center;
-  gap: 2px;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
 }
 
-.team-form-chips .form-chip {
-  margin-right: 0;
-}
-
-.form-w {
-  background: #008000;
-}
-
-.form-d {
-  background: #808000;
-}
-
-.form-l {
-  background: #c00000;
+.strip-btn {
+  width: 100%;
+  padding: 3px 2px;
+  font-size: 10px;
+  line-height: 1.2;
 }
 
 .nowrap {

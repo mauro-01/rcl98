@@ -146,6 +146,34 @@ export function playerFixture(league: League, matchday: number, clubId: string):
   return f;
 }
 
+/** Width of the Overview fixture strip: 5 played · current next match (slot 6) · 2 upcoming. */
+export const MATCH_STRIP_SIZE = 7;
+
+/** Played matches shown to the left of the current next match inside the strip. */
+const STRIP_PAST = 5;
+
+/**
+ * Seven-box Overview fixture strip window centred on the club's next match (slot 6 of 7).
+ * Falls back to the first seven fixtures when fewer than 5 matches are already played, and clamps
+ * to the last seven fixtures when fewer than 2 remain after the next match (or the season is over).
+ */
+export function matchStripWindow(
+  league: League,
+  clubId: string,
+  matchday: number,
+): { slots: Fixture[]; current: Fixture | null } {
+  const mine = league.fixtures
+    .filter((f) => f.homeId === clubId || f.awayId === clubId)
+    .sort((a, b) => a.matchday - b.matchday);
+  const current = mine.find((f) => f.matchday === matchday && !f.played) ?? null;
+  if (mine.length <= MATCH_STRIP_SIZE) return { slots: mine, current };
+  const idx = current ? mine.indexOf(current) : mine.length;
+  let start = idx - STRIP_PAST;
+  if (start < 0) start = 0;
+  if (start + MATCH_STRIP_SIZE > mine.length) start = mine.length - MATCH_STRIP_SIZE;
+  return { slots: mine.slice(start, start + MATCH_STRIP_SIZE), current };
+}
+
 /** One player plus his club, used by the league leaders tables. */
 export interface StatLeader {
   player: Player;

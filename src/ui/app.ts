@@ -1,5 +1,6 @@
 import type {
   AttrKey,
+  Fixture,
   Formation,
   LiveMatch,
   LiveSide,
@@ -13,7 +14,7 @@ import type {
   Team,
   TeamFocus,
 } from '../engine/types';
-import { DEADLINE_DATE, formatDate } from '../engine/dates';
+import { DEADLINE_DATE, dateForMatchday, formatDate } from '../engine/dates';
 import {
   ATTR_POINT_COST,
   CAMP_SESSIONS,
@@ -33,7 +34,6 @@ import {
   ordinal,
   permanenceChance,
   physioOne,
-  playerFixtureOf,
   pointsToSafety,
   promoteAcademyProspect,
   saveGame,
@@ -43,7 +43,7 @@ import {
   tickSession,
   TOTAL_MATCHDAYS,
 } from '../engine/game';
-import { completedMatchdays, fixturesForMatchday, leagueTopAssists, leagueTopScorers, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
+import { completedMatchdays, fixturesForMatchday, leagueTopAssists, leagueTopScorers, matchStripWindow, money, positionOf, rowOf, sortTable, teamById } from '../engine/league';
 import {
   BENCH_SIZE,
   FORMATIONS,
@@ -57,9 +57,10 @@ import {
   resolveXI,
   setLiveMentality,
   slotOvr,
-  startingXIProblems,
+  matchdayProblems,
   xiSummary,
 } from '../engine/matchSim';
+import type { XIProblem } from '../engine/matchSim';
 import {
   EMERGENCY_ACADEMY_WAIVER_NOTICE,
   FREE_AGENT_WINDOW_CAP,
@@ -214,7 +215,7 @@ interface Ui {
   attrStaged: Partial<Record<AttrKey, number>>;
   /** Staged extra team training points awaiting CONFIRM (UI only until committed). */
   tpStaged: number;
-  /** Transient queue: this match's injury report, shown once the FULL TIME alert is dismissed. */
+  /** Transient queue: post-match injury reports waiting to be shown as one MEDICAL REPORT. */
   pendingMedical: PostMatchInjury[];
 }
 
@@ -472,35 +473,40 @@ function overviewHtml(): string {
   const club = currentClub(state);
   const table = sortTable(state.league.table);
   const mood = fansMoodOf(state.fansMood);
-  const fixture = state.matchday <= 38 ? playerFixtureOf(state) : null;
-  const opp = fixture ? teamById(state.league, fixture.homeId === state.clubId ? fixture.awayId : fixture.homeId) : null;
-  const isHome = fixture ? fixture.homeId === state.clubId : false;
+  const strip = matchStripWindow(state.league, state.clubId, state.matchday);
+
+  // Match controls live inside the current next-match box only.
+  const matchButtons = `<button class="big-btn strip-btn" data-action="start-full">FULL SIM</button><button class="big-btn strip-btn" data-action="start-watch">WATCH MATCH</button>`;
 
   const actions = state.verdict
     ? '<span class="big-btn">SEASON OVER</span> <button class="big-btn" data-action="view-verdict">VIEW VERDICT</button>'
-    : `<button class="big-btn" data-action="start-full">FULL SIM</button> <button class="big-btn" data-action="start-watch">WATCH MATCH</button>${
-        permanenceChance(state) === 100
-          ? ' <button class="big-btn" data-action="sim-season" title="Mathematically safe — sim every remaining fixture to the end of the season">FULL SIM UNTIL END OF SEASON</button>'
-          : ''
-      }`;
+    : permanenceChance(state) === 100
+      ? '<button class="big-btn" data-action="sim-season" title="Mathematically safe — sim every remaining fixture to the end of the season">FULL SIM UNTIL END OF SEASON</button>'
+      : '';
 
-  const nextFixture =
-    fixture && opp
-      ? `<div><b>NEXT MATCH — MATCHDAY ${state.matchday}</b><br>
-        ${formatDate(state.date)} · ${isHome ? 'HOME vs' : 'AWAY at'} ${opp.name} (${ordinal(positionOf(state.league.table, opp.id))} in the table)</div>`
-      : '<div>The season is over. Read the verdict.</div>';
-
-  const formHistory = state.history.slice(-5);
-  const teamFormHtml =
-    state.form.length === 0
-      ? '<span class="muted small">No matches played yet.</span>'
-      : state.form
-          .map((r, i) => {
-            const h = formHistory[i];
-            const tip = h ? ` title="Matchday ${h.md} · ${esc(h.text)}"` : '';
-            return `<span class="form-chip form-${r.toLowerCase()}"${tip}>${r}</span>`;
-          })
-          .join('');
+  const stripBoxHtml = (f: Fixture): string => {
+    const home = f.homeId === state.clubId;
+    const rival = teamById(state.league, home ? f.awayId : f.homeId);
+    const isCurrent = f === strip.current;
+    const outcome = !f.played ? null : f.hg === f.ag ? 'D' : (home ? f.hg : f.ag) > (home ? f.ag : f.hg) ? 'W' : 'L';
+    const cls = [
+      'strip-box',
+      outcome === 'W' ? 'strip-box-win' : outcome === 'D' ? 'strip-box-draw' : outcome === 'L' ? 'strip-box-loss' : '',
+      isCurrent ? 'strip-box-next' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const score = f.played ? `<div class="strip-score"><b>${outcome} ${f.hg}-${f.ag}</b></div>` : '';
+    const position = '';
+    const controls = isCurrent && !state.verdict ? `<div class="strip-actions">${matchButtons}</div>` : '';
+    return `<div class="${cls}">
+      <div class="strip-head${isCurrent ? ' strip-head-tag' : ''}">MD ${f.matchday} · ${home ? 'HOME' : 'AWAY'}</div>
+      <div class="strip-opp" title="${esc(rival.name)}">${home ? 'vs' : 'at'} ${esc(rival.name)}</div>
+      <div class="strip-date">${formatDate(dateForMatchday(f.matchday))}</div>
+      ${score}${position}${controls}
+    </div>`;
+  };
+  const matchStripHtml = `<div class="match-strip">${strip.slots.map(stripBoxHtml).join('')}</div>`;
 
   const mini = table
     .slice(13)
@@ -545,12 +551,9 @@ function overviewHtml(): string {
   return `${scandalAlertHtml()}<div class="row">
     <div class="col" style="flex:2;min-width:420px">
       <div class="panel">
-        <div>${nextFixture}</div>
-        <div class="team-form">
-          <span class="team-form-label">Last five games:</span>
-          <span class="team-form-chips">${teamFormHtml}</span>
-        </div>
-        <div style="margin-top:12px">${actions}</div>
+        <h2>FIXTURE RUN — 5 PAST GAMES · NEXT · 1 AHEAD</h2>
+        ${matchStripHtml}
+        ${actions ? `<div style="margin-top:12px">${actions}</div>` : ''}
       </div>
       <div class="panel">
         <h2>RELEGATION ZONE — 18TH TO 20TH GO DOWN</h2>
@@ -944,16 +947,22 @@ function advisoryPanelHtml(club: Team): string {
   return `${batchRow}${pendingRows}${logRows}`;
 }
 
-/** Win98 alert listing the unavailable starters and pointing the manager at Squad & Tactics. */
+/** Win98 alert listing the unavailable starters/bench players and pointing at Squad & Tactics. */
 function xiProblemDialog(club: Team): DialogState {
-  const problems = startingXIProblems(club, state.startingXI, state.formation);
-  const lines = problems
-    .map((p) => `• ${esc(p.name)} (${p.slotPos}) — ${p.reason}${p.detail ? ` (${esc(p.detail)})` : ''}`)
-    .join('<br>');
+  const problems = matchdayProblems(club, state.startingXI, state.formation, state.bench);
+  const reasonLabel = (r: XIProblem['reason']): string =>
+    r === 'INJURED' ? 'Injured' : r === 'SUSPENDED' ? 'Suspended' : r === 'BANNED' ? 'Banned' : r;
+  const line = (p: XIProblem): string =>
+    `• ${esc(p.name)} (${p.slotPos}) — ${reasonLabel(p.reason)}${p.detail ? ` (${esc(p.detail)})` : ''}`;
+  const xiLines = problems.filter((p) => p.area === 'XI').map(line);
+  const benchLines = problems.filter((p) => p.area === 'BENCH').map(line);
+  const groups: string[] = [];
+  if (xiLines.length > 0) groups.push(`<b>Starting XI:</b><br>${xiLines.join('<br>')}`);
+  if (benchLines.length > 0) groups.push(`<b>Bench:</b><br>${benchLines.join('<br>')}`);
   return msgDialog(
-    'INVALID STARTING XI',
+    'INVALID TEAM SHEET',
     'warn',
-    `<b>Your Starting XI has unavailable players:</b><br>${lines}<br><br>Replace them manually in the <b>Squad &amp; Tactics</b> tab before continuing.`,
+    `<b>Move these unavailable players to the reserve before playing:</b><br><br>${groups.join('<br><br>')}<br><br>Open the <b>Squad &amp; Tactics</b> tab, swap them out for available players, then start the match again.`,
     [
       { label: 'SQUAD & TACTICS', action: 'fix-xi' },
       { label: 'CLOSE', action: 'dialog-close' },
@@ -2432,13 +2441,6 @@ function handleAction(action: string): void {
       nextDialog();
       render();
       return;
-    case 'fulltime-close': {
-      ui.dialog = null;
-      openMedicalReport();
-      if (!ui.dialog) nextDialog();
-      render();
-      return;
-    }
     case 'medical-close':
       ui.dialog = null;
       nextDialog();
@@ -3185,7 +3187,7 @@ function clearSlot(): void {
 
 /** Stops the next match while any picked starter is injured, suspended or banned. */
 function xiBlocked(club: Team): boolean {
-  if (startingXIProblems(club, state.startingXI, state.formation).length === 0) return false;
+  if (matchdayProblems(club, state.startingXI, state.formation, state.bench).length === 0) return false;
   ui.dialog = xiProblemDialog(club);
   render();
   return true;
@@ -3196,24 +3198,16 @@ function startFullSim(): void {
   if (xiBlocked(currentClub(state))) return;
   const session = beginMatchday(state, true);
   tickSession(session, 200);
-  const live = session.live[session.playerIndex];
-  const headline = esc(`${live.venue} — ${live.home.short} ${live.home.score}-${live.away.score} ${live.away.short}`);
-  const others = session.live
-    .filter((_, i) => i !== session.playerIndex)
-    .map((m) => esc(`${m.home.short} ${m.home.score}-${m.away.score} ${m.away.short}`))
-    .join('<br>');
   const injuries = finishMatchday(state, session);
   ui.selSlot = null;
   ui.benchSel = null;
   ui.assistLog = [];
   ui.assistShown = [];
   persist();
-  const body = `<b>${headline}</b><br><br><b>ELSEWHERE</b><br>${others}`;
+  // No FULL TIME popup: the fixture strip shows the result, and only a MEDICAL REPORT interrupts.
   queueMedicalReport(injuries);
-  ui.dialog =
-    ui.pendingMedical.length > 0
-      ? msgDialog('FULL TIME', 'info', body, [{ label: 'OK', action: 'fulltime-close' }])
-      : okDialog('FULL TIME', 'info', body);
+  openMedicalReport();
+  if (!ui.dialog) nextDialog();
   render();
 }
 
@@ -3229,7 +3223,7 @@ function simulateSeasonEnd(): void {
   ui.assistShown = [];
   persist();
   // A new injury, suspension or ban stops the run early: the XI needs manual repair.
-  if (!state.verdict && startingXIProblems(club, state.startingXI, state.formation).length > 0) {
+  if (!state.verdict && matchdayProblems(club, state.startingXI, state.formation, state.bench).length > 0) {
     ui.dialog = xiProblemDialog(club);
   } else {
     nextDialog();

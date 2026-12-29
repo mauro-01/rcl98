@@ -947,15 +947,30 @@ export { fitScore };
 
 export type XIProblemReason = 'INJURED' | 'SUSPENDED' | 'BANNED' | 'LEFT CLUB';
 
-/** One picked starter the manager cannot field as things stand. */
+/** One selected matchday-squad player the manager cannot field as things stand. */
 export interface XIProblem {
+  /** Slot index in the formation, or -1 for a bench/reserve entry. */
   slot: number;
+  /** Where the player was picked: the Starting XI or the substitutes' bench. */
+  area: 'XI' | 'BENCH';
   slotPos: Pos;
   playerId: string;
   name: string;
   reason: XIProblemReason;
   /** Extra context, e.g. `out 3 more week(s)` — empty when there is nothing to add. */
   detail: string;
+}
+
+/** Why a selected player cannot play, or null when he is available. */
+function ineligibleReason(p: Player): { reason: XIProblemReason; detail: string } | null {
+  if (p.suspendedUntilSeasonEnd) return { reason: 'BANNED', detail: 'banned until the end of the season' };
+  if (p.suspendedMatches > 0) {
+    return { reason: 'SUSPENDED', detail: `${p.suspendedMatches} match${p.suspendedMatches === 1 ? '' : 'es'} ban` };
+  }
+  if (p.injuredWeeks > 0) {
+    return { reason: 'INJURED', detail: `out ${p.injuredWeeks} more week${p.injuredWeeks === 1 ? '' : 's'}` };
+  }
+  return null;
 }
 
 /**
@@ -972,6 +987,7 @@ export function startingXIProblems(team: Team, startingXI: (string | null)[], fo
     if (!p) {
       problems.push({
         slot: i,
+        area: 'XI',
         slotPos: slots[i].pos,
         playerId: id,
         name: 'Unknown player',
@@ -980,29 +996,43 @@ export function startingXIProblems(team: Team, startingXI: (string | null)[], fo
       });
       continue;
     }
-    if (p.suspendedUntilSeasonEnd) {
-      problems.push({ slot: i, slotPos: slots[i].pos, playerId: p.id, name: p.name, reason: 'BANNED', detail: 'banned until the end of the season' });
-    } else if (p.suspendedMatches > 0) {
-      problems.push({
-        slot: i,
-        slotPos: slots[i].pos,
-        playerId: p.id,
-        name: p.name,
-        reason: 'SUSPENDED',
-        detail: `${p.suspendedMatches} match${p.suspendedMatches === 1 ? '' : 'es'} ban`,
-      });
-    } else if (p.injuredWeeks > 0) {
-      problems.push({
-        slot: i,
-        slotPos: slots[i].pos,
-        playerId: p.id,
-        name: p.name,
-        reason: 'INJURED',
-        detail: `out ${p.injuredWeeks} more week${p.injuredWeeks === 1 ? '' : 's'}`,
-      });
+    const why = ineligibleReason(p);
+    if (why) {
+      problems.push({ slot: i, area: 'XI', slotPos: slots[i].pos, playerId: p.id, name: p.name, ...why });
     }
   }
   return problems;
+}
+
+/**
+ * Substitutes' bench check: every named sub who is injured, suspended or banned for the season.
+ * The bench is read through `sanitiseBench` so stale or duplicated ids are ignored.
+ */
+export function benchProblems(
+  team: Team,
+  startingXI: (string | null)[],
+  bench: readonly unknown[] | null | undefined,
+): XIProblem[] {
+  const problems: XIProblem[] = [];
+  for (const id of sanitiseBench(team.squad, startingXI, bench)) {
+    const p = team.squad.find((x) => x.id === id) ?? null;
+    if (!p) continue;
+    const why = ineligibleReason(p);
+    if (why) {
+      problems.push({ slot: -1, area: 'BENCH', slotPos: p.pos, playerId: p.id, name: p.name, ...why });
+    }
+  }
+  return problems;
+}
+
+/** Full matchday-squad eligibility check: Starting XI picks plus the 9-man bench. */
+export function matchdayProblems(
+  team: Team,
+  startingXI: (string | null)[],
+  formation: Formation,
+  bench: readonly unknown[] | null | undefined,
+): XIProblem[] {
+  return [...startingXIProblems(team, startingXI, formation), ...benchProblems(team, startingXI, bench)];
 }
 
 export interface AssistantSuggestion {

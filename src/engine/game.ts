@@ -3,7 +3,7 @@ import { formatDate, dateForMatchday, dateNum, DEADLINE_DATE, WINDOW_CLOSE_NUM, 
 import { createTable, fixturesForMatchday, money, positionOf, recordFixture, remainingFixtures, rowOf, safetyMargin, sortTable, teamById } from './league';
 import { generateFixtures } from './league';
 import { ACADEMY_POOL_SIZE, academySigningFee, academyWage, calcOvr, calcValue, calcWage, generateAcademyPool, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
-import { autoStartingXI, createLiveMatch, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd, startingXIProblems } from './matchSim';
+import { autoStartingXI, createLiveMatch, matchdayProblems, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd } from './matchSim';
 import { rollDrama } from './drama';
 import {
   EMERGENCY_ACADEMY_WAIVERS,
@@ -238,10 +238,12 @@ export function beginMatchday(state: SaveState, autoManage: boolean): MatchdaySe
   const club = currentClub(state);
   club.formation = state.formation;
   club.mentality = state.mentality;
-  const problems = startingXIProblems(club, state.startingXI, state.formation);
+  const problems = matchdayProblems(club, state.startingXI, state.formation, state.bench);
   if (problems.length > 0) {
     throw new Error(
-      `Invalid Starting XI: ${problems.map((p) => `${p.name} (${p.slotPos}) ${p.reason}`).join(', ')}`,
+      `Invalid matchday squad: ${problems
+        .map((p) => `${p.name} (${p.area === 'BENCH' ? 'Bench' : p.slotPos}) ${p.reason}`)
+        .join(', ')}`,
     );
   }
   // Only the named 9-man bench is eligible to come on; reserves never see match minutes.
@@ -335,8 +337,8 @@ export function simFullMatchday(state: SaveState): void {
 /** Fast-forwards every remaining matchday of the season, stopping on a verdict (relegation, survival or sacking). */
 export function simulateToSeasonEnd(state: SaveState): void {
   while (!state.verdict && state.matchday <= TOTAL_MATCHDAYS) {
-    // Stop the moment the Starting XI needs manual repair (new injury, suspension or ban).
-    if (startingXIProblems(currentClub(state), state.startingXI, state.formation).length > 0) break;
+    // Stop the moment the Starting XI or bench needs manual repair (new injury, suspension or ban).
+    if (matchdayProblems(currentClub(state), state.startingXI, state.formation, state.bench).length > 0) break;
     simFullMatchday(state);
   }
 }
