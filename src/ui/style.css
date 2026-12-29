@@ -68,12 +68,6 @@ body {
   overflow: hidden;
 }
 
-.titlebar-seed {
-  font-family: 'Courier New', monospace;
-  font-weight: normal;
-  font-size: 11px;
-}
-
 .titlebar button {
   font-size: 11px;
   padding: 1px 6px;

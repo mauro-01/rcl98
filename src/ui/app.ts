@@ -290,7 +290,6 @@ function render(): void {
   rootEl.innerHTML = `<div class="window">
       <div class="titlebar">
         <span class="titlebar-text">RCL98 - ${currentClub(state).name}</span>
-        <span class="titlebar-seed">SEED ${state.seed}</span>
         <button class="${ui.crt ? 'active' : ''}" data-action="crt">CRT</button>
         <button data-action="mute">${ui.muted ? 'UNMUTE' : 'MUTE'}</button>
         <button data-action="new-run-dialog">NEW RUN</button>
@@ -1902,10 +1901,10 @@ function dialogHtml(): string {
     body = dlg.body;
     buttons = dlg.buttons.map((b) => `<button data-action="${b.action}">${b.label}</button>`).join('');
   } else if (dlg.kind === 'newrun') {
-    title = 'NEW RUN';
-    body = `Start a fresh career. The same seed always produces the same league.<br><br>
-      <label>SEED <input id="seed-input" type="number" value="${defaultSeed()}"></label>`;
-    buttons = '<button data-action="newrun-start">START</button><button data-action="dialog-close">CANCEL</button>';
+    title = 'START A NEW RUN?';
+    icon = 'warn';
+    body = 'This will overwrite and delete your current saved career.';
+    buttons = '<button data-action="newrun-start">NEW RUN</button><button data-action="dialog-close">CANCEL</button>';
   } else if (dlg.kind === 'drama') {
     const cur = currentDrama(state);
     if (!cur) return '';
@@ -2425,17 +2424,9 @@ function handleAction(action: string): void {
       ui.dialog = { kind: 'newrun' };
       render();
       return;
-    case 'newrun-start': {
-      const input = document.getElementById('seed-input') as HTMLInputElement | null;
-      const seed = input ? parseInt(input.value, 10) : NaN;
-      if (!Number.isFinite(seed) || seed <= 0) {
-        ui.dialog = okDialog('INVALID SEED', 'warn', 'The seed must be a positive whole number.');
-        render();
-        return;
-      }
-      startNewRun(seed >>> 0);
+    case 'newrun-start':
+      startNewRun(defaultSeed());
       return;
-    }
     case 'dialog-close':
       ui.dialog = null;
       nextDialog();
