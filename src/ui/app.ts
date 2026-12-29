@@ -12,7 +12,7 @@ import type {
   Team,
   TeamFocus,
 } from '../engine/types';
-import { formatDate } from '../engine/dates';
+import { DEADLINE_DATE, formatDate } from '../engine/dates';
 import {
   ATTR_POINT_COST,
   CAMP_SESSIONS,
@@ -102,6 +102,7 @@ import {
   pointsCommitted,
   setIndividualAttr,
   setIndividualPlayer,
+  setTeamPoints,
   teamTrainingCap,
   trainingKeysFor,
 } from '../engine/training';
@@ -1415,8 +1416,12 @@ function transfersHtml(): string {
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
       <div class="panel">
-        <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — TEAM BUDGET ${money(state.budget)} — SQUAD SIZE: ${club.squad.length}/${SQUAD_LIMIT}</h2>
-        ${open ? '' : '<div class="muted">The window is shut. No deals can be done until next season.</div>'}
+        <h2>TRANSFER WINDOW — ${open ? 'OPEN' : 'CLOSED'} — TEAM BUDGET ${money(state.budget)} — SQUAD SIZE: ${club.squad.length}/${SQUAD_LIMIT}</h2>
+        <div class="muted">${
+          open
+            ? `Transfer window closes ${formatDate(DEADLINE_DATE)}.`
+            : 'No deals can be done until transfer window.'
+        }</div>
       </div>
       <div class="panel">
         <h2>BIDS FOR YOUR PLAYERS</h2>
@@ -1491,23 +1496,62 @@ function trainingHtml(): string {
   const tpCost = stagedTp * EXTRA_TRAINING_POINT_COST;
   const tpAfford = stagedTp > 0 && tpCost <= state.budget;
 
-  const teamRows = TEAM_FOCUSES.map((f) => {
+  const teamCell = (f: (typeof TEAM_FOCUSES)[number]): string => {
     const pts = tr.teamPoints[f.key] ?? 0;
-    const prog = tr.teamProgress[f.key] ?? 0;
-    return `<div class="train-row">
-      <div class="train-label"><b>${f.label.toUpperCase()}</b><br><span class="muted">${f.desc}</span></div>
-      <div class="train-controls">
-        <button data-action="train-dec:${f.key}" ${pts <= 0 ? 'disabled' : ''} title="Take one point out">-</button>
-        <span class="train-pts mono">${pts}</span>
-        <button data-action="train-inc:${f.key}" ${free <= 0 ? 'disabled' : ''} title="Put one point in">+</button>
+    const prog = Math.max(0, Math.min(100, tr.teamProgress[f.key] ?? 0));
+    const cellMax = pts + free;
+    return `<div class="tp-cell" title="${esc(f.desc)}">
+      <div class="tp-cell-head"><b>${f.label.toUpperCase()}${f.key === 'reflexes' || f.key === 'handling' || f.key === 'positioning' ? ' (GK only)' : ''}</b></div>
+      <div class="tp-cell-ctl">
+        <button class="mini" data-action="train-dec:${f.key}" ${pts <= 0 ? 'disabled' : ''} title="Take one point out of ${f.label}">-</button>
+        <input class="tp-slider" type="range" min="0" max="${cellMax}" step="1" value="${pts}" data-change="train-set:${f.key}" title="Assign 0-${cellMax} point(s) to ${f.label}">
+        <button class="mini" data-action="train-inc:${f.key}" ${free <= 0 ? 'disabled' : ''} title="Put one point into ${f.label}">+</button>
+        <span class="train-pts mono" title="${pts} point(s) assigned to ${f.label}">${pts}</span>
       </div>
-      <div class="train-progress">
+      <div class="tp-cell-meter">
         <div class="meter"><div class="meter-fill" style="width:${prog}%"></div></div>
         <span class="mono">${Math.round(prog)}%</span>
       </div>
     </div>`;
-  }).join('');
-
+  };
+  // 10th tile: buy extra training points — stage with - / +, then CANCEL or CONFIRM in place.
+  const buyCell = `<div class="tp-cell tp-buy-cell" title="Stage extra training points (${money(EXTRA_TRAINING_POINT_COST)} each), then CONFIRM to buy them in one debit.">
+      <div class="tp-cell-head"><b>BUY EXTRA POINTS</b><span class="tp-buy-price">${money(EXTRA_TRAINING_POINT_COST)} each</span></div>
+      <div class="tp-cell-ctl tp-buy-ctl">
+        <button class="mini" data-action="tp-sub" ${stagedTp <= 0 ? 'disabled' : ''} title="Remove one staged point">-</button>
+        <span class="mono tp-buy-status" title="${stagedTp} point(s) staged at ${money(EXTRA_TRAINING_POINT_COST)} each">${stagedTp} staged · ${money(tpCost)}</span>
+        <button class="mini" data-action="tp-add" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
+          stagedTp >= maxTp
+            ? `Team budget (${money(state.budget)}) cannot cover another ${money(EXTRA_TRAINING_POINT_COST)} point`
+            : `Stage +1 extra training point (${money(EXTRA_TRAINING_POINT_COST)})`
+        }">+</button>
+      </div>
+      <div class="tp-buy-actions">
+        <button class="mini" data-action="tp-cancel" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard the staged points — no budget change">CANCEL</button>
+        <button class="mini" data-action="tp-confirm" ${tpAfford ? '' : 'disabled'} title="Buy the staged extra training points in one debit">CONFIRM</button>
+      </div>
+    </div>`;
+  // Explicit 5x2 column-major pairing (left column rows 1-5, right column rows 1-5).
+  const focusByKey = new Map<string, (typeof TEAM_FOCUSES)[number]>(TEAM_FOCUSES.map((f) => [f.key, f]));
+  const focusCell = (key: string): string => {
+    const f = focusByKey.get(key);
+    if (!f) throw new Error(`Unknown team focus: ${key}`);
+    return teamCell(f);
+  };
+  const teamRows: [string, string][] = [
+    ['pace', 'penalties'],
+    ['shooting', 'reflexes'],
+    ['passing', 'handling'],
+    ['defending', 'positioning'],
+    ['stamina', '__buy__'],
+  ];
+  const teamCells = teamRows
+    .map(([left, right]) => {
+      const leftHtml = left === '__buy__' ? buyCell : focusCell(left);
+      const rightHtml = right === '__buy__' ? buyCell : focusCell(right);
+      return `<div class="tp-row">${leftHtml}${rightHtml}</div>`;
+    })
+    .join('');
   const resolved = resolveXI(club, state.startingXI, state.formation);
   const xiIds = new Set(resolved.xi.map((p) => p.id));
   const benchIds = new Set(refillBench(club.squad, resolved.xi.map((p) => p.id), state.bench));
@@ -1554,20 +1598,24 @@ function trainingHtml(): string {
           )
           .join('');
       };
+      // Inline progress slot: empty (unassigned) state keeps the programme row height constant.
       const bar = player
         ? `<div class="train-progress">
             <div class="meter"><div class="meter-fill" style="width:${prog.progress}%"></div></div>
             <span class="mono">${prog.progress}%</span>
           </div>`
-        : '<div class="muted small">Pick a player to start this programme.</div>';
+        : `<div class="train-progress train-progress-empty" title="Pick a player to start this programme">
+            <div class="meter"><div class="meter-fill" style="width:0%"></div></div>
+            <span class="mono">—</span>
+          </div>`;
       return `<div class="train-ind">
         <div class="train-ind-head">PROGRAMME ${i + 1}${player ? ` — ${player.name.toUpperCase()}` : ''}</div>
-        <div class="row">
+        <div class="row train-prog-row">
           <label>PLAYER <select data-change="train-player:${i}"><option value="">— pick a player —</option>${playerOpts}</select></label>
           <label>A <select data-change="train-attrA:${i}">${attrOpts(prog.attrA)}</select></label>
           <label>B <select data-change="train-attrB:${i}">${attrOpts(prog.attrB)}</select></label>
+          ${bar}
         </div>
-        ${bar}
       </div>`;
     })
     .join('');
@@ -1710,47 +1758,17 @@ function trainingHtml(): string {
     <div class="camp-col">
       <div class="panel">
         <h2>TEAM TRAINING POINTS — ${used} / ${cap} ASSIGNED</h2>
-        <div class="muted small" style="margin-bottom:6px">Set it once — points apply every week until you change them. ${free} point(s) still free.</div>
-        ${teamRows}
-        <div class="tp-stage">
-          <div class="tp-stage-row">
-            <b>EXTRA TRAINING POINTS</b>
-            <span class="muted small">${money(EXTRA_TRAINING_POINT_COST)} each · permanent for this run. Stage points, then CONFIRM — nothing is charged before that.</span>
-          </div>
-          <div class="tp-stage-row">
-            <span class="train-controls">
-              <button class="mini" data-action="tp-sub" ${stagedTp <= 0 ? 'disabled' : ''} title="Remove one staged point">-1</button>
-              <span class="train-pts mono">${stagedTp}</span>
-              <button class="mini" data-action="tp-add" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
-                stagedTp >= maxTp
-                  ? `Team budget (${money(state.budget)}) cannot cover another ${money(EXTRA_TRAINING_POINT_COST)} point`
-                  : `Stage +1 extra training point (${money(EXTRA_TRAINING_POINT_COST)})`
-              }">+1</button>
-              <button class="mini" data-action="tp-add5" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
-                stagedTp >= maxTp
-                  ? `Team budget (${money(state.budget)}) cannot cover more points`
-                  : `Stage +5 extra training points (${money(EXTRA_TRAINING_POINT_COST * 5)})`
-              }">+5</button>
-              <button class="mini" data-action="tp-reset" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard every staged point — zero charge">RESET</button>
-            </span>
-          </div>
-          <div class="attr-cost mono">${stagedTp} POINT(S) STAGED · COST ${money(tpCost)} FROM THE TEAM BUDGET (${money(state.budget)}) · REMAINING ${money(state.budget - tpCost)}</div>
-          <div class="attr-actions">
-            <button data-action="tp-confirm" ${tpAfford ? '' : 'disabled'} title="Buy the staged extra training points in one debit">CONFIRM</button>
-            <button data-action="tp-cancel" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard the staged points — no budget change">CANCEL</button>
-            ${maxTp === 0 ? '<span class="attr-warn">TEAM BUDGET TOO LOW FOR AN EXTRA POINT</span>' : ''}
-          </div>
-        </div>
-        <div class="muted small">At 100% every fit player in the squad gains the category's attribute.</div>
+        <div class="tp-grid">${teamCells}</div>
+        <div class="muted small">At 100% every fit player in the category gains +1; leftover progress pays out proportionally every week so no point is wasted.</div>
       </div>
       <div class="panel">
         <h2>INDIVIDUAL FOCUS — UP TO ${MAX_INDIVIDUAL_PROGRAMS} PLAYERS, 2 ATTRIBUTES EACH</h2>
         ${individualRows}
-        <div class="muted small">Runs every week automatically. Young players can jump +2. Goalkeepers train Reflexes, Handling and Positioning instead of outfield drills. Pushing a player under 55 fitness risks a training-ground injury.</div>
+        <div class="muted small">At 100% every fit player in the category gains +2; leftover progress pays out proportionally every week so no point is wasted.</div>
       </div>
       <div class="panel attr-panel">
         <h2>ATTRIBUTE TRAINING (STAGED)</h2>
-        <div class="muted small" style="margin-bottom:6px">Buy permanent attribute points from the team budget (${money(ATTR_POINT_COST)} per point). Staged points only preview the OVR — nothing is charged until APPLY. RESET cancels the staged points for free.</div>
+        <div class="muted small" style="margin-bottom:6px">Buy permanent attribute points for a specific player.</div>
         <div class="row attr-pick-row">
           <label>PLAYER <select data-change="attr-player">${attrPlayerOpts}</select></label>
           <span class="attr-ovr">CURRENT / PREVIEW OVR: ${attrOvrPreview}</span>
@@ -2048,7 +2066,8 @@ function onInput(e: Event): void {
 function handleChange(rawKey: string, value: string): void {
   const colon = rawKey.indexOf(':');
   const key = colon < 0 ? rawKey : rawKey.slice(0, colon);
-  const idx = colon < 0 ? -1 : parseInt(rawKey.slice(colon + 1), 10);
+  const arg = colon < 0 ? '' : rawKey.slice(colon + 1);
+  const idx = colon < 0 ? -1 : parseInt(arg, 10);
   switch (key) {
     case 'form': {
       const next = value as Formation;
@@ -2098,6 +2117,14 @@ function handleChange(rawKey: string, value: string): void {
       persist();
       render();
       return;
+    case 'train-set': {
+      const want = parseInt(value, 10);
+      if (!Number.isFinite(want)) return;
+      setTeamPoints(state, arg as TeamFocus, want);
+      persist();
+      render();
+      return;
+    }
     case 'physio-pick':
       ui.physioSel = value;
       render();
@@ -2434,7 +2461,6 @@ function handleAction(action: string): void {
       render();
       return;
     }
-    case 'tp-reset':
     case 'tp-cancel':
       ui.tpStaged = 0;
       render();

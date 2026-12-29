@@ -1370,17 +1370,6 @@ input[type='number'] {
   line-height: 1.25;
 }
 
-.train-controls {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.train-controls button {
-  padding: 1px 8px;
-  font-weight: bold;
-}
-
 .train-pts {
   display: inline-block;
   width: 22px;
@@ -1394,11 +1383,37 @@ input[type='number'] {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .train-progress .meter {
   flex: 1;
   min-width: 0;
+}
+
+/* Round 41: programme row keeps the progress bar inline with the three selects. */
+.train-ind .train-prog-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) minmax(84px, 1fr);
+  gap: 4px;
+  align-items: center;
+}
+
+.train-ind .train-prog-row label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.train-ind .train-prog-row select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.train-progress-empty {
+  opacity: 0.45;
 }
 
 .train-ind {
@@ -1445,24 +1460,129 @@ input[type='number'] {
   font-weight: bold;
 }
 
-/* Stage extra team training points before a single debit (permanent for the run). */
-.tp-stage {
-  margin-top: 5px;
-  padding-top: 4px;
-  border-top: 1px solid #a0a0a0;
+/* Round 39: explicit 5x2 column-major team training grid (rows rendered left/right). */
+.tp-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
 }
 
-.tp-stage-row {
+.tp-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.tp-cell {
+  min-width: 0;
+  padding: 3px 4px;
+  background: #c0c0c0;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.tp-cell-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tp-cell-head b {
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-cell-ctl {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 3px;
-  font-size: 11px;
+  gap: 2px;
 }
 
-.tp-stage-row .small {
-  margin-top: 0;
+.tp-slider {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 18px;
+}
+
+.tp-cell-ctl .train-pts {
+  width: 18px;
+  font-size: 10px;
+}
+
+.tp-cell-meter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.tp-cell-meter .meter {
+  flex: 1;
+  min-width: 0;
+  height: 10px;
+  padding: 1px;
+}
+
+.tp-cell-meter .mono {
+  font-size: 9px;
+  min-width: 26px;
+  text-align: right;
+}
+
+/* 10th tile: stage, cancel and confirm extra training points inside the grid footprint. */
+.tp-buy-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.tp-buy-price {
+  font-family: 'Courier New', monospace;
+  font-size: 9px;
+  color: #000080;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-buy-ctl {
+  gap: 2px;
+}
+
+.tp-buy-ctl .mini {
+  padding: 1px 5px;
+  font-weight: bold;
+}
+
+.tp-buy-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 9px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-buy-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.tp-buy-actions .mini {
+  padding: 1px 4px;
+  font-size: 9px;
+  font-weight: bold;
 }
 
 .camp-layout {

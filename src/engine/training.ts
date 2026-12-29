@@ -37,12 +37,32 @@ export function attrForPlayer(p: Player, key: AttrKey): AttrKey {
   return key;
 }
 
-export const TEAM_FOCUSES: { key: TeamFocus; label: string; desc: string; attrs: AttrKey[] }[] = [
-  { key: 'STAMINA', label: 'Stamina', desc: 'Legs for the run-in. +Stamina.', attrs: ['stamina'] },
-  { key: 'SET_PIECES', label: 'Set Pieces', desc: 'Dead-ball drills. +Shooting, +Penalties.', attrs: ['shooting', 'penalties'] },
-  { key: 'PRESSING', label: 'Pressing', desc: 'High-tempo work. +Stamina, +Defending.', attrs: ['stamina', 'defending'] },
-  { key: 'FINISHING', label: 'Finishing', desc: 'Repetition in front of goal. +Shooting.', attrs: ['shooting'] },
+/**
+ * Team training categories, in 2x5 grid order: outfield focus (Pace, Shooting, Passing,
+ * Defending, Stamina), GK focus (Reflexes, Handling, Positioning), with Passing and Penalties
+ * shared by both groups. `effect` is the concise per-category tag shown in the UI.
+ */
+export const TEAM_FOCUSES: { key: TeamFocus; label: string; desc: string; effect: string }[] = [
+  { key: 'pace', label: 'Pace', desc: 'Outfield speed work.', effect: 'OUTFIELD +PACE' },
+  { key: 'shooting', label: 'Shooting', desc: 'Repetition in front of goal.', effect: 'OUTFIELD +SHOOTING' },
+  { key: 'passing', label: 'Passing', desc: 'Distribution drills for the whole squad.', effect: 'ALL +PASSING' },
+  { key: 'defending', label: 'Defending', desc: 'Shape and tackling.', effect: 'OUTFIELD +DEFENDING' },
+  { key: 'stamina', label: 'Stamina', desc: 'Legs for the run-in.', effect: 'OUTFIELD +STAMINA' },
+  { key: 'penalties', label: 'Penalties', desc: 'Dead-ball nerve for the whole squad.', effect: 'ALL +PENALTIES' },
+  { key: 'reflexes', label: 'Reflexes', desc: 'Keeper shot-stopping.', effect: 'GK +REFLEXES' },
+  { key: 'handling', label: 'Handling', desc: 'Keeper grip and crosses.', effect: 'GK +HANDLING' },
+  { key: 'positioning', label: 'Positioning', desc: 'Keeper angles and starting position.', effect: 'GK +POSITIONING' },
 ];
+
+const GK_ONLY_ATTRS: ReadonlySet<AttrKey> = new Set<AttrKey>(['reflexes', 'handling', 'positioning']);
+const OUTFIELD_ONLY_ATTRS: ReadonlySet<AttrKey> = new Set<AttrKey>(['pace', 'shooting', 'defending', 'stamina']);
+
+/** True when a player trains this category: keepers take keeper drills, outfielders take outfield drills, everyone takes passing and penalties. */
+export function trainsTeamFocus(p: Player, key: TeamFocus): boolean {
+  if (GK_ONLY_ATTRS.has(key)) return p.pos === 'GK';
+  if (OUTFIELD_ONLY_ATTRS.has(key)) return p.pos !== 'GK';
+  return true;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -61,6 +81,12 @@ function applyAttrGain(p: Player, attr: AttrKey, amount: number): void {
 export const TEAM_TRAINING_POINTS = 10;
 /** Cost in £k of one extra team training point, paid from the team budget. */
 export const EXTRA_TRAINING_POINT_COST = 50;
+/**
+ * Share of each rolled progress point paid as immediate proportional credit; the rest builds the
+ * 100% milestone meter. Splitting the roll keeps the original long-run progression rate while every
+ * allocated (and bought) point shows concrete weekly impact.
+ */
+export const TEAM_PROPORTIONAL_SHARE = 0.5;
 /** Maximum number of persistent individual programmes (one player each). */
 export const MAX_INDIVIDUAL_PROGRAMS = 3;
 
@@ -121,9 +147,13 @@ export function emptyTraining(): TrainingState {
     attrB: 'passing' as AttrKey,
     progress: 0,
   }));
+  const teamPoints = {} as Record<TeamFocus, number>;
+  for (const focus of TEAM_FOCUSES) teamPoints[focus.key] = 0;
   return {
-    teamPoints: { STAMINA: 0, SET_PIECES: 0, PRESSING: 0, FINISHING: 0 },
+    teamPoints,
     teamProgress: {},
+    teamCredit: {},
+    teamRotation: {},
     individuals,
   };
 }
@@ -135,6 +165,7 @@ export function pointsCommitted(tr: TrainingState): number {
 /** Moves one point into (delta +1) or out of (delta -1) a team focus category. */
 export function allocateTeamPoints(state: SaveState, focus: TeamFocus, delta: number): void {
   const tr = state.training;
+  if (!TEAM_FOCUSES.some((f) => f.key === focus)) return;
   const current = tr.teamPoints[focus] ?? 0;
   if (delta > 0) {
     if (pointsCommitted(tr) >= teamTrainingCap(state)) return;
@@ -143,6 +174,17 @@ export function allocateTeamPoints(state: SaveState, focus: TeamFocus, delta: nu
     if (current <= 0) return;
     tr.teamPoints[focus] = current - 1;
   }
+}
+
+/** Sets a category's allocation directly (slider commit), clamped to the free point pool. */
+export function setTeamPoints(state: SaveState, focus: TeamFocus, points: number): void {
+  const tr = state.training;
+  if (!TEAM_FOCUSES.some((f) => f.key === focus)) return;
+  const current = tr.teamPoints[focus] ?? 0;
+  const others = pointsCommitted(tr) - current;
+  const cap = teamTrainingCap(state);
+  const max = Math.max(0, cap - others);
+  tr.teamPoints[focus] = Math.min(Math.max(0, Math.trunc(points)), max);
 }
 
 /** Sets (or clears) the player on one individual programme. Duplicate players are cleared from other slots. */
@@ -198,26 +240,55 @@ export function applyWeeklyTraining(state: SaveState, rng: RNG): string[] {
   const tr = state.training;
 
   for (const focus of TEAM_FOCUSES) {
-    const pts = tr.teamPoints[focus.key] ?? 0;
+    const pts = Math.max(0, Math.trunc(tr.teamPoints[focus.key] ?? 0));
     if (pts <= 0) continue;
+    // Every assigned point rolls 2-4 weekly progress (same roll as the original block system).
     let gain = 0;
     for (let i = 0; i < pts; i++) gain += rng.int(2, 4);
-    const next = (tr.teamProgress[focus.key] ?? 0) + gain;
-    if (next < 100) {
-      tr.teamProgress[focus.key] = next;
-      continue;
-    }
-    tr.teamProgress[focus.key] = next - 100;
-    let improved = 0;
-    for (const p of club.squad) {
-      if (p.injuredWeeks > 0 || p.fitness < 30) continue;
-      applyAttrGain(p, attrForPlayer(p, focus.attrs[0]), 1);
-      improved++;
-      for (const extra of focus.attrs.slice(1)) {
-        if (rng.chance(0.45)) applyAttrGain(p, attrForPlayer(p, extra), 1);
+    const fit = club.squad.filter(
+      (p) => p.injuredWeeks === 0 && p.fitness >= 30 && trainsTeamFocus(p, focus.key),
+    );
+
+    // Milestone meter: carries over week to week; every full 100 fires a squad-wide block proc.
+    const next = (tr.teamProgress[focus.key] ?? 0) + gain * (1 - TEAM_PROPORTIONAL_SHARE);
+    const blocks = Math.floor(next / 100);
+    tr.teamProgress[focus.key] = next - blocks * 100;
+    for (let b = 0; b < blocks; b++) {
+      let improved = 0;
+      for (const p of fit) {
+        applyAttrGain(p, focus.key, 1);
+        improved++;
+      }
+      if (improved > 0) {
+        lines.push(
+          `TRAINING: ${focus.label} block completed — ${improved} player${improved === 1 ? '' : 's'} improved.`,
+        );
       }
     }
-    lines.push(`TRAINING: ${focus.label} block completed — ${improved} players in the squad improved.`);
+
+    // Proportional credit: the rest of the roll pays out smoothly as whole +1 points, rotating
+    // through the fit squad, with the fractional remainder carried over so no point is dead weight.
+    const credit = tr.teamCredit ?? {};
+    tr.teamCredit = credit;
+    const rotation = tr.teamRotation ?? {};
+    tr.teamRotation = rotation;
+    let banked = (credit[focus.key] ?? 0) + (fit.length * gain * TEAM_PROPORTIONAL_SHARE) / 100;
+    const payouts = Math.floor(banked);
+    banked -= payouts;
+    credit[focus.key] = banked;
+    if (payouts > 0 && fit.length > 0) {
+      let cursor = Math.abs(Math.trunc(rotation[focus.key] ?? 0)) % fit.length;
+      const touched = new Set<number>();
+      for (let i = 0; i < payouts; i++) {
+        applyAttrGain(fit[cursor], focus.key, 1);
+        touched.add(cursor);
+        cursor = (cursor + 1) % fit.length;
+      }
+      rotation[focus.key] = cursor;
+      lines.push(
+        `TRAINING: ${focus.label} sessions — ${touched.size} player${touched.size === 1 ? '' : 's'} gained +1 ${ATTR_LABELS[focus.key]}.`,
+      );
+    }
   }
 
   for (const prog of tr.individuals) {

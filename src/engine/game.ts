@@ -16,7 +16,7 @@ import {
   squadFullText,
   triggerDeadlineDay,
 } from './transfers';
-import { ATTR_LABELS, MAX_INDIVIDUAL_PROGRAMS, applyWeeklyTraining, emptyTraining, trainingKeysFor } from './training';
+import { ATTR_LABELS, MAX_INDIVIDUAL_PROGRAMS, TEAM_FOCUSES, applyWeeklyTraining, emptyTraining, trainingKeysFor } from './training';
 import type {
   AttrKey,
   FansMood,
@@ -29,6 +29,7 @@ import type {
   ResultKind,
   SaveState,
   Team,
+  TeamFocus,
   Tier,
   Verdict,
 } from './types';
@@ -1034,8 +1035,26 @@ function normaliseEmergencyAcademyWaivers(state: SaveState): void {
 }
 
 /**
- * Older v10 saves carry the original 3 individual programmes: pad or trim the persisted list to
- * the current MAX_INDIVIDUAL_PROGRAMS rather than dropping the save or bumping SAVE_VERSION.
+ * Legacy team focus keys (`STAMINA`, `SET_PIECES`, `PRESSING`, `FINISHING`) map onto the unified
+ * per-attribute categories so old v10 allocations keep their points after the grid rework.
+ */
+const LEGACY_TEAM_FOCUS: Record<string, TeamFocus> = {
+  STAMINA: 'stamina',
+  SET_PIECES: 'penalties',
+  PRESSING: 'defending',
+  FINISHING: 'shooting',
+};
+
+function resolveTeamFocusKey(rawKey: string): TeamFocus | null {
+  if (rawKey in LEGACY_TEAM_FOCUS) return LEGACY_TEAM_FOCUS[rawKey];
+  return TEAM_FOCUSES.some((f) => f.key === rawKey) ? (rawKey as TeamFocus) : null;
+}
+
+/**
+ * Older v10 saves carry the original 4 team focus blocks and the original individual programmes.
+ * Migrate focus allocations/progress onto the unified 2x5 attribute grid (points are summed into
+ * the mapped category so nothing is lost), pad or trim the individual list to the current
+ * MAX_INDIVIDUAL_PROGRAMS, and normalise the proportional-credit carryover fields.
  */
 function normaliseTraining(state: SaveState): void {
   const fresh = emptyTraining();
@@ -1061,6 +1080,44 @@ function normaliseTraining(state: SaveState): void {
     individuals.push({ ...fresh.individuals[individuals.length] });
   }
   raw.individuals = individuals;
+
+  // Unified team categories: fill every grid slot, mapping legacy focus keys onto attribute keys.
+  const teamPoints = { ...fresh.teamPoints };
+  const legacyPoints = (raw.teamPoints && typeof raw.teamPoints === 'object' ? raw.teamPoints : {}) as Record<
+    string,
+    unknown
+  >;
+  for (const [rawKey, value] of Object.entries(legacyPoints)) {
+    const key = resolveTeamFocusKey(rawKey);
+    if (!key) continue;
+    const n = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+    teamPoints[key] += n;
+  }
+  raw.teamPoints = teamPoints;
+
+  const numMap = (source: unknown): Partial<Record<TeamFocus, number>> => {
+    const out: Partial<Record<TeamFocus, number>> = {};
+    const entries = (source && typeof source === 'object' ? source : {}) as Record<string, unknown>;
+    for (const [rawKey, value] of Object.entries(entries)) {
+      const key = resolveTeamFocusKey(rawKey);
+      if (!key || typeof value !== 'number' || !Number.isFinite(value)) continue;
+      out[key] = (out[key] ?? 0) + Math.max(0, value);
+    }
+    return out;
+  };
+  const legacyProgress = numMap(raw.teamProgress);
+  const progress: Partial<Record<TeamFocus, number>> = {};
+  for (const [key, value] of Object.entries(legacyProgress) as [TeamFocus, number][]) {
+    progress[key] = value % 100;
+  }
+  raw.teamProgress = progress;
+  raw.teamCredit = numMap(raw.teamCredit);
+  const legacyRotation = numMap(raw.teamRotation);
+  const rotation: Partial<Record<TeamFocus, number>> = {};
+  for (const [key, value] of Object.entries(legacyRotation) as [TeamFocus, number][]) {
+    rotation[key] = Math.trunc(value);
+  }
+  raw.teamRotation = rotation;
   state.training = raw;
 }
 

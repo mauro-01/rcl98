@@ -18,7 +18,17 @@ export type AttrKey =
   | 'reflexes'
   | 'handling'
   | 'positioning';
-export type TeamFocus = 'STAMINA' | 'SET_PIECES' | 'PRESSING' | 'FINISHING';
+/** Team-wide training categories: one slot per trainable attribute, shared by outfielders and keepers. */
+export type TeamFocus =
+  | 'pace'
+  | 'shooting'
+  | 'passing'
+  | 'defending'
+  | 'stamina'
+  | 'penalties'
+  | 'reflexes'
+  | 'handling'
+  | 'positioning';
 export type MatchSide = 'home' | 'away';
 export type MatchEventKind = 'goal' | 'chance' | 'save' | 'card' | 'red' | 'injury' | 'sub' | 'info' | 'pen' | 'whistle';
 export type ResultKind = 'W' | 'D' | 'L';
@@ -157,7 +167,12 @@ export interface IndividualProgram {
 export interface TrainingState {
   /** Set-and-forget allocation of the fixed team training point pool. */
   teamPoints: Record<TeamFocus, number>;
+  /** 0-100 carryover toward the next full-squad block proc per category. */
   teamProgress: Partial<Record<TeamFocus, number>>;
+  /** Fractional proportional-credit carryover per category (paid out smoothly across the fit squad). */
+  teamCredit: Partial<Record<TeamFocus, number>>;
+  /** Rotating squad cursor per category so proportional payouts spread fairly. */
+  teamRotation: Partial<Record<TeamFocus, number>>;
   /** Up to three persistent programmes. */
   individuals: IndividualProgram[];
 }
