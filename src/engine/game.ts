@@ -4,13 +4,15 @@ import { createTable, fixturesForMatchday, money, positionOf, recordFixture, rem
 import { generateFixtures } from './league';
 import { ACADEMY_POOL_SIZE, academySigningFee, academyWage, calcOvr, calcValue, calcWage, generateAcademyPool, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
 import { autoStartingXI, createLiveMatch, matchdayProblems, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd } from './matchSim';
-import { rollDrama } from './drama';
+import { rollDrama, rollFaSanctionPlan } from './drama';
 import {
   EMERGENCY_ACADEMY_WAIVERS,
   EMERGENCY_ACADEMY_WAIVER_NOTICE,
   SQUAD_LIMIT,
   academyWaiversRemaining,
   avgOvr,
+  ffpEmbargoActive,
+  ffpEmbargoText,
   rollAiTransfers,
   rollIncomingOffers,
   squadFullText,
@@ -196,6 +198,8 @@ export function createGame(seed: number): SaveState {
     dramaCooldown: 2,
     scandalThisSeason: false,
     scandalAlert: null,
+    ffpEmbargoSeason: null,
+    ffpPointsDeducted: 0,
     deadlineDone: false,
     verdict: null,
     log: [],
@@ -218,6 +222,9 @@ export function createGame(seed: number): SaveState {
   };
   // Season-start check: roll the club's 10-man academy pool for the 1998/99 campaign.
   ensureAcademyPool(state);
+  // Pre-roll this run's FA sanction (1 in 3 chance) on its own seeded stream so later player
+  // choices and tactics cannot cancel or reroll it.
+  state.faSanctionPlan = rollFaSanctionPlan(new RNG(mixSeed(seed, 0, 57)), FIRST_MATCHDAY, TOTAL_MATCHDAYS);
   state.log.unshift({
     date: formatDate(state.date),
     text: `${club.name} are ${ordinal(startPosition)} on ${chosenRow.pts} points. You have 21 matches to keep them up.`,
@@ -666,6 +673,7 @@ export function promoteAcademyProspect(state: SaveState, playerId: string): stri
   const pool = Array.isArray(state.academy) ? state.academy : [];
   const prospect = pool.find((p) => p.id === playerId);
   if (!prospect) return 'That academy prospect is no longer available.';
+  if (ffpEmbargoActive(state)) return ffpEmbargoText();
   if (club.squad.some((p) => p.id === playerId)) return `${prospect.name} is already in your squad.`;
   if (club.squad.length >= SQUAD_LIMIT) return squadFullText();
   const waivers = academyWaiversRemaining(state);
@@ -1072,6 +1080,33 @@ function normaliseFreeAgentSignings(state: SaveState): void {
 }
 
 /**
+ * Older v10 saves predate the FFP sanction: default the embargo season to null and the docked
+ * points to 0 so pre-FFP saves load cleanly, and make sure any stored alert carries a player list.
+ */
+function normaliseFfpSanction(state: SaveState): void {
+  const season = state.ffpEmbargoSeason as string | null | undefined;
+  state.ffpEmbargoSeason = typeof season === 'string' ? season : null;
+  const pts = state.ffpPointsDeducted;
+  state.ffpPointsDeducted = typeof pts === 'number' && Number.isFinite(pts) ? Math.max(0, Math.trunc(pts)) : 0;
+  const alert = state.scandalAlert;
+  if (alert && !Array.isArray(alert.playerIds)) alert.playerIds = [];
+}
+
+/**
+ * Older v10 saves predate the pre-rolled FA sanction plan: absent stays undefined (legacy
+ * per-matchday roll), malformed values collapse to null so the save still loads.
+ */
+function normaliseFaSanctionPlan(state: SaveState): void {
+  const raw = state.faSanctionPlan as { id?: unknown; matchday?: unknown } | null | undefined;
+  if (raw === undefined) return;
+  if (!raw || typeof raw.id !== 'string' || typeof raw.matchday !== 'number' || !Number.isFinite(raw.matchday)) {
+    state.faSanctionPlan = null;
+    return;
+  }
+  state.faSanctionPlan = { id: raw.id, matchday: Math.trunc(raw.matchday) };
+}
+
+/**
  * Older v10 saves predate the emergency academy waiver fields: accept either
  * `freeAcademySigningsRemaining` or the legacy `emergencyAcademyWaivers` alias, defaulting to 0.
  */
@@ -1272,6 +1307,8 @@ export function loadGame(): SaveState | null {
     if (typeof parsed.scandalThisSeason !== 'boolean') return null;
     // Older v10 saves predate the Overview scandal alert; normalise rather than drop the save.
     parsed.scandalAlert = parsed.scandalAlert ?? null;
+    normaliseFfpSanction(parsed);
+    normaliseFaSanctionPlan(parsed);
     if (!positionsValid(parsed)) return null;
     normaliseFansMood(parsed);
     normaliseAcademyFlags(parsed);

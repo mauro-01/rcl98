@@ -193,15 +193,30 @@ export interface PendingDrama {
   weeks?: number;
 }
 
-/** FA ruling surfaced as a prominent alert on the Overview tab after a doping / betting scandal. */
+/** FA ruling surfaced as a prominent alert on the Overview tab after a doping / betting / FFP scandal. */
 export interface ScandalAlert {
-  /** Scandal that fired (`doping` or `betting`). */
+  /** Scandal that fired (`doping`, `betting` or `ffp`). */
   id: string;
   title: string;
-  /** Verbatim ruling text naming the banned players and the reason. */
+  /** Verbatim ruling text naming the banned players or the FFP sanction. */
   text: string;
-  /** Players banned until the end of the season. */
+  /** Players banned until the end of the season (empty for an FFP ruling). */
   playerIds: string[];
+  /** FFP only: league points deducted by the ruling. */
+  pointsDeducted?: number;
+  /** FFP only: the club is under a transfer embargo for the rest of the season. */
+  embargo?: boolean;
+}
+
+/**
+ * FA sanction pre-rolled when the run starts, so matchday-to-matchday player choices cannot cancel
+ * or reroll it. `null` means this run was rolled clean; `undefined` marks a legacy save.
+ */
+export interface FaSanctionPlan {
+  /** Sanction variant scheduled to fire (`doping`, `betting` or `ffp`). */
+  id: string;
+  /** Matchday after which the ruling fires (18-38). */
+  matchday: number;
 }
 
 export interface LogEntry {
@@ -309,8 +324,14 @@ export interface SaveState {
   dramaCooldown: number;
   /** At most one major scandal (doping / betting) per season. */
   scandalThisSeason: boolean;
-  /** Latest scandal ruling awaiting acknowledgement on the Overview tab, or null. */
+  /** Latest scandal ruling shown permanently on the Overview tab, or null. */
   scandalAlert: ScandalAlert | null;
+  /** Pre-rolled FA sanction for the run (null = clean run, undefined = legacy save); optional. */
+  faSanctionPlan?: FaSanctionPlan | null;
+  /** Season in which an FFP ruling imposed a transfer embargo (no incoming signings that season); optional. */
+  ffpEmbargoSeason?: string | null;
+  /** League points docked by the season's FFP ruling (0 when none); optional and normalised in loadGame. */
+  ffpPointsDeducted?: number;
   deadlineDone: boolean;
   verdict: Verdict | null;
   log: LogEntry[];

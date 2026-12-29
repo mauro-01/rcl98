@@ -72,6 +72,9 @@ import {
   bidForPlayer,
   completeTerms,
   counterIncomingOffer,
+  ffpEmbargoActive,
+  ffpEmbargoText,
+  ffpPointsDeducted,
   freeAgentCapReached,
   freeAgentSigningsUsed,
   isBlocked,
@@ -147,6 +150,7 @@ type DialogState =
   | { kind: 'drama' }
   | { kind: 'verdict' }
   | { kind: 'newrun' }
+  | { kind: 'debugseed'; seed: string }
   | { kind: 'offer' }
   | { kind: 'makeoffer'; playerId: string; name: string; value: number }
   | { kind: 'release'; playerId: string; name: string; value: number }
@@ -191,10 +195,10 @@ interface Ui {
   flash: string;
   muted: boolean;
   crt: boolean;
+  /** Transient CRT toggle streak for the hidden seed dialog (never persisted). Resets at 10. */
+  crtToggleStreak: number;
   timer: number | null;
   deadlineSeen: boolean;
-  /** Scandal ruling banner on the Overview tab acknowledged this session. */
-  scandalSeen: boolean;
   /** Starting team budget unmasked on the welcome letter for this roll. */
   budgetRevealed: boolean;
   /** Contract signed: the footer budget readout stays masked until the offer is accepted. */
@@ -243,9 +247,9 @@ function freshUi(): Ui {
     flash: '',
     muted: false,
     crt: false,
+    crtToggleStreak: 0,
     timer: null,
     deadlineSeen: false,
-    scandalSeen: false,
     budgetRevealed: false,
     offerAccepted: false,
     trainingVisited: false,
@@ -445,11 +449,22 @@ function ledgerHtml(): string {
 
 // ------------------------------------------------------------------ tabs
 
-/** Prominent Win98 alert framing an FA doping / betting ruling, dismissed on the Overview tab. */
+/** Permanent Win98 alert framing an FA doping / betting / FFP ruling on the Overview tab. */
 function scandalAlertHtml(): string {
   const alert = state.scandalAlert;
-  if (!alert || ui.scandalSeen) return '';
+  if (!alert) return '';
   const club = currentClub(state);
+  if (alert.id === 'ffp') {
+    const pts = alert.pointsDeducted ?? ffpPointsDeducted(state);
+    return `<div class="scandal-alert">
+      <div class="scandal-alert-bar"><span>! FA RULING — ${esc(alert.title)}</span><span>POINTS DEDUCTION</span></div>
+      <div class="scandal-alert-inner">
+        <div class="scandal-alert-text">${esc(alert.text)}</div>
+        <div class="scandal-alert-note">-${pts} pts · Transfer embargo</div>
+        <div class="muted small">Outgoing transfers and sales are still allowed, but no player can be signed, bid for or promoted from the academy until the season ends.</div>
+      </div>
+    </div>`;
+  }
   const banned = alert.playerIds
     .map((id) => club.squad.find((p) => p.id === id))
     .filter((p): p is Player => !!p)
@@ -460,9 +475,6 @@ function scandalAlertHtml(): string {
       <div class="scandal-alert-inner">
         <div class="scandal-alert-text">${esc(alert.text)}</div>
         <div class="scandal-alert-note">BANNED UNTIL THE END OF THE SEASON: ${esc(names)}</div>
-        <div class="scandal-alert-actions">
-          <button class="scandal-alert-btn" data-action="dismiss-scandal">ACKNOWLEDGE</button>
-        </div>
         <div class="muted small">Suspended players cannot be selected, transfer-listed, sold or released for the rest of the season.</div>
       </div>
     </div>`;
@@ -507,13 +519,18 @@ function overviewHtml(): string {
   };
   const matchStripHtml = `<div class="match-strip">${strip.slots.map(stripBoxHtml).join('')}</div>`;
 
+  const miniFfpPts = ffpPointsDeducted(state);
   const mini = table
     .slice(13)
     .map((r, i) => {
       const t = teamById(state.league, r.teamId);
       const place = i + 14;
       const cls = r.teamId === state.clubId ? 'row-me' : place >= 18 ? 'row-releg' : '';
-      return `<tr class="${cls}"><td class="num">${place}</td><td>${t.name}</td><td class="num">${r.played}</td><td class="num">${r.gf - r.ga}</td><td class="num"><b>${r.pts}</b></td></tr>`;
+      const note =
+        miniFfpPts > 0 && r.teamId === state.clubId
+          ? `<span class="badge-refuses ffp-tag" title="Financial Fair Play breach">-${miniFfpPts} pts · Transfer embargo</span>`
+          : '';
+      return `<tr class="${cls}"><td class="num">${place}</td><td>${t.name}${note}</td><td class="num">${r.played}</td><td class="num">${r.gf - r.ga}</td><td class="num"><b>${r.pts}</b></td></tr>`;
     })
     .join('');
 
@@ -1162,13 +1179,18 @@ function squadHtml(): string {
 
 function leagueHtml(): string {
   const table = sortTable(state.league.table);
+  const ffpPts = ffpPointsDeducted(state);
+  const ffpNote = (teamId: string): string =>
+    ffpPts > 0 && teamId === state.clubId
+      ? `<span class="badge-refuses ffp-tag" title="Financial Fair Play breach — ${ffpPts} points deducted and a transfer embargo for the rest of the season">-${ffpPts} pts · Transfer embargo</span>`
+      : '';
   const rows = table
     .map((r, i) => {
       const t = teamById(state.league, r.teamId);
       const zone = i < 4 ? 'row-cl' : i === 4 ? 'row-uel' : i >= 17 ? 'row-releg' : '';
       const cls = [r.teamId === state.clubId ? 'row-me row-mine' : '', zone].filter(Boolean).join(' ');
       return `<tr class="${cls}">
-        <td class="num">${i + 1}</td><td>${t.name}</td>
+        <td class="num">${i + 1}</td><td>${t.name}${ffpNote(r.teamId)}</td>
         <td class="num">${r.played}</td><td class="num">${r.won}</td><td class="num">${r.drawn}</td><td class="num">${r.lost}</td>
         <td class="num">${r.gf}</td><td class="num">${r.ga}</td><td class="num">${r.gf - r.ga}</td><td class="num"><b>${r.pts}</b></td>
       </tr>`;
@@ -1266,6 +1288,14 @@ function xiTag(p: Player, xiIds: Set<string>, benchIds: Set<string>): string {
 function transfersHtml(): string {
   const open = isWindowOpen(state);
   const club = currentClub(state);
+  const embargo = ffpEmbargoActive(state);
+  const embargoTip = ffpEmbargoText();
+  const embargoPts = ffpPointsDeducted(state);
+  const embargoHtml = embargo
+    ? `<div class="warn-box transfer-alert"><div class="warn-head"><b>FFP TRANSFER EMBARGO${
+        embargoPts > 0 ? ` (-${embargoPts} PTS)` : ''
+      }</b></div>${esc(embargoTip)}</div>`
+    : '';
   const freeUsed = freeAgentSigningsUsed(state);
   const freeCapReached = freeAgentCapReached(state);
   const freeCapTip = `Free-agent cap reached: ${freeUsed}/${FREE_AGENT_WINDOW_CAP} signed this transfer window.`;
@@ -1339,13 +1369,18 @@ function transfersHtml(): string {
                 : r.listed
                   ? 'Listed'
                   : '';
+      const embargoAction = r.free
+        ? `<button disabled title="${embargoTip}">SIGN FREE</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`
+        : `<button disabled title="${embargoTip}">PAY TRANSFER FEE</button> <button disabled title="${embargoTip}">MAKE AN OFFER</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`;
       const action = r.mine
         ? '<span class="muted">—</span>'
         : r.suspended
           ? suspendedBadge(suspendedTip)
           : !open
             ? '<span class="muted">CLOSED</span>'
-            : refuses
+            : embargo && !r.blocked && !r.locked
+              ? embargoAction
+              : refuses
               ? `<span class="badge-refuses" title="${refusesTip}">REFUSES</span>`
               : r.blocked
                 ? `<span class="badge-refuses" title="${blockedTip}">BLACKLISTED</span>`
@@ -1360,7 +1395,7 @@ function transfersHtml(): string {
                     : `<button data-action="bid:${p.id}" title="Pay ${money(fee)} + ${money(r.salary)} salary">PAY TRANSFER FEE</button> <button data-action="makeoffer:${p.id}" title="Offer a custom fee (plus ${money(r.salary)} salary)">MAKE AN OFFER</button>`;
       const rowCls = [
         ui.targetId === p.id ? 'row-target' : '',
-        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked || r.suspended || releasedBlacklisted ? 'row-locked' : '',
+        r.mine ? 'row-own' : r.blocked || refuses ? 'row-refuses' : r.locked || r.suspended || releasedBlacklisted || embargo ? 'row-locked' : '',
       ]
         .filter(Boolean)
         .join(' ');
@@ -1385,7 +1420,9 @@ function transfersHtml(): string {
       const action = !open
         ? '<span class="muted">CLOSED</span>'
         : `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button> ${
-            refuses
+            embargo
+              ? `<button disabled title="${embargoTip}">PAY TRANSFER FEE</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`
+              : refuses
               ? '<span class="badge-refuses" title="Refuses to join a relegation battle">REFUSES</span>'
               : blocked
                 ? '<span class="badge-refuses" title="That club has blacklisted you for the rest of the season">BLACKLISTED</span>'
@@ -1455,6 +1492,7 @@ function transfersHtml(): string {
           <button class="${ui.filter.listedOnly ? 'active' : ''}" data-action="toggle-listed" title="Only show transfer-listed players — they accept lower fees and softer salaries">LISTED</button>
           <button data-action="clear-filters" title="Reset role, market, max value, team budget, tactic, listed filter and sorting">CLEAR FILTERS</button>
         </div>
+        ${embargoHtml}
         ${freeCapAlertHtml}
         ${squadFullAlertHtml}
         <table class="grid"><thead><tr>
@@ -1737,8 +1775,11 @@ function trainingHtml(): string {
         const cost = fee + wage;
         const afford = state.budget >= cost;
         const squadFull = club.squad.length >= 28;
-        const disabled = !afford || squadFull;
-        const tip = squadFull
+        const embargoed = ffpEmbargoActive(state);
+        const disabled = !afford || squadFull || embargoed;
+        const tip = embargoed
+          ? ffpEmbargoText()
+          : squadFull
           ? squadFullText()
           : afford
             ? waived
@@ -1813,6 +1854,7 @@ function trainingHtml(): string {
       <div class="panel academy-panel">
         <h2>ACADEMY — YOUTH PROSPECTS (${academy.length})</h2>
         <div class="muted small" style="margin-bottom:4px">10 prospects across all positions. Rare wonderkids may appear.</div>
+        ${ffpEmbargoActive(state) ? `<div class="warn-box transfer-alert">${esc(ffpEmbargoText())}</div>` : ''}
         ${waiverBanner}
         <table class="grid academy-table">
           <thead><tr><th>POS</th><th>PLAYER</th><th>NAT</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">SIGNING FEE</th><th class="num">SALARY</th><th></th></tr></thead>
@@ -1905,6 +1947,15 @@ function dialogHtml(): string {
     icon = 'warn';
     body = 'This will overwrite and delete your current saved career.';
     buttons = '<button data-action="newrun-start">NEW RUN</button><button data-action="dialog-close">CANCEL</button>';
+  } else if (dlg.kind === 'debugseed') {
+    title = 'DEBUG — NEW RUN (SEED)';
+    icon = 'info';
+    body = `<div>Enter the deterministic seed for the new career.</div>
+      <div class="slider-row">
+        <input id="seed-input" type="text" inputmode="numeric" autocomplete="off" value="${esc(dlg.seed)}" placeholder="e.g. 123456">
+      </div>
+      <div class="muted" style="margin-top:8px">Starting a run overwrites the current saved career. CANCEL changes nothing.</div>`;
+    buttons = '<button data-action="debugseed-start">START RUN</button><button data-action="debugseed-cancel">CANCEL</button>';
   } else if (dlg.kind === 'drama') {
     const cur = currentDrama(state);
     if (!cur) return '';
@@ -1975,12 +2026,12 @@ function dialogHtml(): string {
     const affordable = Math.max(lo + 10, state.budget - salary);
     const hi = Math.max(lo + 10, Math.round(Math.min(Math.max(value * 2.2, lo + 10), affordable) / 10) * 10);
     const initial = clampNum(fee, lo, hi);
-    body = `<div>Transfer fee <b>${money(initial)}</b>${initial !== value ? ` <span class="muted">(market value ${money(value)})</span>` : ''} · Salary <b>${money(salary)}</b> · Team budget <b>${money(state.budget)}</b></div>
+    body = `<div>Transfer fee <b>${money(initial)}</b> · Salary <b>${money(salary)}</b> · Team budget <b>${money(state.budget)}</b></div>
       <div class="slider-row">
         <input id="offer-fee-slider" type="range" min="${lo}" max="${hi}" step="10" value="${initial}">
         <div class="mono offer-readout" id="offer-fee-live">FEE ${money(initial)} + SALARY ${money(salary)} = ${money(initial + salary)} — REMAINING ${money(state.budget - initial - salary)}</div>
       </div>
-      <div class="muted" style="margin-top:8px">Drag to set your fee. A lowball gets laughed off — and may get you blacklisted for the season. If the club accepts, the player's agent still haggles over salary.</div>`;
+      <div class="muted" style="margin-top:8px">Drag to set your fee. A lowball gets laughed off and may get you blacklisted for the season. Even if the club accepts, the player's agent could haggle over salary.</div>`;
     buttons = '<button data-action="offer-submit">SUBMIT OFFER</button><button data-action="dialog-close">CANCEL</button>';
   } else if (dlg.kind === 'counteroffer') {
     const offer = state.offers.find((o) => o.id === dlg.offerId);
@@ -2002,7 +2053,7 @@ function dialogHtml(): string {
     icon = 'warn';
     const feeLine =
       dlg.fee > 0
-        ? `The club accepted your <b>${money(dlg.fee)}</b> fee.`
+        ? `The club accepted your <b>${money(dlg.fee)}</b> transfer fee.`
         : `<b>${esc(dlg.name)}</b> is a free agent — no transfer fee.`;
     const minWage = Math.max(10, Math.round((dlg.salary * 0.55) / 5) * 5);
     const affordable = Math.max(minWage, Math.round(Math.max(0, state.budget - dlg.fee) / 5) * 5);
@@ -2010,16 +2061,15 @@ function dialogHtml(): string {
     const lo = Math.min(minWage, hi);
     const initial = clampNum(Math.round(dlg.baseSalary / 5) * 5, lo, hi);
     const noteHtml = dlg.note ? `<div class="warn-box"><b>AGENT:</b> ${esc(dlg.note)}</div>` : '';
-    body = `<div>${feeLine} Original salary was <b>${money(dlg.baseSalary)}</b>; ${esc(dlg.name)}'s agent now wants <b>${money(dlg.salary)}</b>.</div>
+    body = `<div>${feeLine} Salary was <b>${money(dlg.baseSalary)}</b> but ${esc(dlg.name)}'s agent now wants <b>${money(dlg.salary)}</b>.</div>
       <div style="margin-top:8px">Total outlay <b>${money(dlg.fee + dlg.salary)}</b> from a ${money(state.budget)} team budget → <b>${money(state.budget - dlg.fee - dlg.salary)}</b> remaining.</div>
       ${noteHtml}
       <div class="slider-row">
         <input id="wage-slider" type="range" min="${lo}" max="${hi}" step="5" value="${initial}">
         <div class="mono offer-readout" id="wage-live">OFFER ${money(initial)} SALARY — TOTAL ${money(dlg.fee + initial)} — REMAINING ${money(state.budget - dlg.fee - initial)}</div>
-      </div>
-      <div class="muted" style="margin-top:8px">ACCEPT TERMS pays the agent's demand. Or slide a lower salary and OFFER SALARY: close and he accepts, middling and he counters, too low and his agent walks away. No fee is paid if the deal collapses.</div>`;
+      </div>`;
     buttons =
-      '<button data-action="terms-accept">ACCEPT TERMS</button><button data-action="terms-wage">OFFER SALARY</button><button data-action="terms-walk">WALK AWAY</button>';
+      '<button data-action="terms-accept">ACCEPT NEW TERMS</button><button data-action="terms-wage">SEND NEW SALARY OFFER</button><button data-action="terms-walk">WALK AWAY</button>';
   }
   const wide = dlg.kind === 'offer' ? ' dialog-offer' : '';
   return `<div class="modal-backdrop"><div class="dialog${wide}">
@@ -2218,10 +2268,6 @@ function handleAction(action: string): void {
       ui.targetId = null;
       render();
       return;
-    case 'dismiss-scandal':
-      ui.scandalSeen = true;
-      render();
-      return;
     case 'postit-dismiss': {
       const id = decodeURIComponent(arg);
       const scope = postItScope();
@@ -2242,6 +2288,11 @@ function handleAction(action: string): void {
       return;
     case 'crt':
       ui.crt = !ui.crt;
+      ui.crtToggleStreak += 1;
+      if (ui.crtToggleStreak >= 10) {
+        ui.crtToggleStreak = 0;
+        ui.dialog = { kind: 'debugseed', seed: String(state.seed) };
+      }
       render();
       return;
     case 'slot': {
@@ -2427,6 +2478,22 @@ function handleAction(action: string): void {
     case 'newrun-start':
       startNewRun(defaultSeed());
       return;
+    case 'debugseed-start': {
+      const el = document.getElementById('seed-input') as HTMLInputElement | null;
+      const raw = el ? el.value.trim() : '';
+      const seed = Number(raw);
+      if (raw === '' || !Number.isFinite(seed) || Math.trunc(seed) !== seed) {
+        ui.dialog = okDialog('DEBUG — NEW RUN (SEED)', 'warn', 'Enter a whole numeric seed.');
+        render();
+        return;
+      }
+      startNewRun(seed);
+      return;
+    }
+    case 'debugseed-cancel':
+      ui.dialog = null;
+      render();
+      return;
     case 'dialog-close':
       ui.dialog = null;
       nextDialog();
@@ -2559,6 +2626,11 @@ function handleAction(action: string): void {
     case 'makeoffer': {
       const info = targetInfo(state, arg);
       if (!info || info.free) return;
+      if (ffpEmbargoActive(state)) {
+        ui.dialog = okDialog('FFP TRANSFER EMBARGO', 'warn', esc(ffpEmbargoText()));
+        render();
+        return;
+      }
       if (info.blocked) {
         ui.dialog = okDialog('BLACKLISTED', 'error', `${esc(info.clubName)} have blacklisted you for the rest of the season. No offers will be considered.`);
         render();
@@ -2693,6 +2765,11 @@ function handleAction(action: string): void {
       return;
     case 'sign': {
       const info = targetInfo(state, arg);
+      if (ffpEmbargoActive(state)) {
+        ui.dialog = okDialog('FFP TRANSFER EMBARGO', 'warn', esc(ffpEmbargoText()));
+        render();
+        return;
+      }
       const outcome = signFreeAgent(state, arg);
       persist();
       if (outcome.status === 'PLAYER_TERMS') {

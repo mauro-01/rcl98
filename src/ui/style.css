@@ -1868,6 +1868,15 @@ input[type='range']::-moz-range-thumb {
   letter-spacing: 0.5px;
 }
 
+/* Round 56: FFP sanction tag rides inline beside the club name, never on a second line. */
+.ffp-tag {
+  margin-left: 6px;
+  font-size: 9px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 .badge-locked {
   font-size: 9px;
   font-weight: bold;
@@ -2125,14 +2134,6 @@ input[type='range']::-moz-range-thumb {
 .scandal-alert-note {
   margin-top: 4px;
   color: #800000;
-  font-weight: bold;
-}
-
-.scandal-alert-actions {
-  margin: 6px 0 4px 0;
-}
-
-.scandal-alert-btn {
   font-weight: bold;
 }
 

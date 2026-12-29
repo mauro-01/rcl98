@@ -353,6 +353,22 @@ export function releasedBlacklistText(): string {
   return 'This player was released by your club and is blacklisted from re-signing.';
 }
 
+/** True while a season-long FFP ruling bars the club from signing or registering new players. */
+export function ffpEmbargoActive(state: SaveState): boolean {
+  return typeof state.ffpEmbargoSeason === 'string' && state.ffpEmbargoSeason === state.season;
+}
+
+/** Points docked by the season's FFP ruling (0 when the club has not been sanctioned). */
+export function ffpPointsDeducted(state: SaveState): number {
+  const v = state.ffpPointsDeducted;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
+}
+
+/** Shared rejection text whenever an incoming deal is blocked by the FFP transfer embargo. */
+export function ffpEmbargoText(): string {
+  return 'Financial Fair Play embargo: the club cannot sign or register any new players for the rest of the season. Outgoing transfers and sales are still allowed.';
+}
+
 function completeSigning(state: SaveState, player: Player, from: Team | null, fee: number, salary: number): void {
   const mine = clubOf(state, state.clubId);
   if (from) from.squad = from.squad.filter((p) => p.id !== player.id);
@@ -445,6 +461,7 @@ export function completeTerms(state: SaveState, playerId: string, feeInput: numb
   const found = findMarketPlayer(state, playerId);
   const player = found ? found.player : state.freeAgents.find((p) => p.id === playerId) ?? null;
   if (!player) return { status: 'REJECTED', text: 'That player is no longer available.' };
+  if (ffpEmbargoActive(state)) return { status: 'REJECTED', text: ffpEmbargoText() };
   if (!found && player.blacklisted === true) return { status: 'REJECTED', text: releasedBlacklistText() };
   if (!found && freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
@@ -486,6 +503,7 @@ export function negotiateWage(
   const found = findMarketPlayer(state, playerId);
   const player = found ? found.player : state.freeAgents.find((p) => p.id === playerId) ?? null;
   if (!player) return { status: 'WALKED', text: 'That player is no longer available.' };
+  if (ffpEmbargoActive(state)) return { status: 'WALKED', text: ffpEmbargoText() };
   if (player.suspendedUntilSeasonEnd) return { status: 'WALKED', text: suspendedText(player) };
   if (!Number.isFinite(fee) || fee < 0 || !Number.isFinite(demand) || demand <= 0) {
     return { status: 'WALKED', text: 'Invalid contract terms.' };
@@ -549,6 +567,7 @@ export function negotiateWage(
 export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
   const target = findMarketPlayer(state, playerId);
   if (!target) return { status: 'REJECTED', text: 'That player is no longer available.' };
+  if (ffpEmbargoActive(state)) return { status: 'REJECTED', text: ffpEmbargoText() };
   const { player, club } = target;
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (isBlocked(state, club.id)) {
@@ -587,6 +606,7 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
 export function makeOffer(state: SaveState, playerId: string, feeInput: number): BidOutcome {
   const target = findMarketPlayer(state, playerId);
   if (!target) return { status: 'REJECTED', text: 'That player is no longer available.' };
+  if (ffpEmbargoActive(state)) return { status: 'REJECTED', text: ffpEmbargoText() };
   const { player, club } = target;
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };
   if (isBlocked(state, club.id)) {
@@ -657,6 +677,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
 export function signFreeAgent(state: SaveState, playerId: string): BidOutcome {
   const player = state.freeAgents.find((p) => p.id === playerId);
   if (!player) return { status: 'REJECTED', text: 'He has already found a club.' };
+  if (ffpEmbargoActive(state)) return { status: 'REJECTED', text: ffpEmbargoText() };
   if (player.blacklisted === true) return { status: 'REJECTED', text: releasedBlacklistText() };
   if (freeAgentCapReached(state)) return { status: 'REJECTED', text: freeAgentCapText() };
   if (player.suspendedUntilSeasonEnd) return { status: 'REJECTED', text: suspendedText(player) };

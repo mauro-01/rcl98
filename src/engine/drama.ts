@@ -1,8 +1,8 @@
 import { RNG, useRng } from './rng';
 import { formatDate } from './dates';
-import { money, safetyMargin, teamById } from './league';
+import { money, rowOf, safetyMargin, teamById } from './league';
 import { medicalReportEntry, resolveXI } from './matchSim';
-import type { Player, PostMatchInjury, SaveState, Team } from './types';
+import type { FaSanctionPlan, Player, PostMatchInjury, SaveState, Team } from './types';
 
 export interface DramaOutcome {
   text: string;
@@ -360,11 +360,12 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
 ];
 // ---------------------------------------------------------------- scandals
 
-export type ScandalId = 'doping' | 'betting';
+export type ScandalId = 'doping' | 'betting' | 'ffp';
 
 export interface ScandalEventDef {
   id: ScandalId;
   title: string;
+  /** Ruling copy. The player-ban variants name the banned players; FFP ignores the list. */
   text: (names: string[]) => string;
 }
 
@@ -381,9 +382,20 @@ export const SCANDAL_EVENTS: ScandalEventDef[] = [
     text: (names) =>
       `${nameList(names)} ${names.length > 1 ? 'have' : 'has'} been banned for the rest of the season after an FA probe into illegal betting on their own matches.`,
   },
+  {
+    id: 'ffp',
+    title: 'FINANCIAL FAIR PLAY BREACH',
+    text: () =>
+      'An FA audit has found the club in breach of Financial Fair Play regulations. The club is docked league points and placed under a transfer embargo for the rest of the season.',
+  },
 ];
 
-/** Per-matchday chance of a major scandal: roughly 1 in 3 (33%) of full 21-matchday rescue runs see one. */
+/** FFP points deduction roll: one of 6, 9 or 12 points off the current-season total. */
+export const FFP_POINTS: readonly number[] = [6, 9, 12];
+
+/** Chance a run is assigned an FA sanction up front (1 in 3). */
+export const FA_SANCTION_CHANCE = 1 / 3;
+/** Legacy fallback for saves created before pre-rolled sanctions: per-matchday chance (~33% per run). */
 export const SCANDAL_CHANCE = 0.019;
 /** Never ban so many players that the manager is left without an XI. */
 const MIN_AVAILABLE_SQUAD = 11;
@@ -412,14 +424,64 @@ function pickScandalPlayers(state: SaveState, rng: RNG, club: Team): Player[] {
   return picked;
 }
 
-/** Rolls the once-per-season major scandal. Once one fires, no further scandal rolls this season. */
+/**
+ * Pre-rolls the run's FA sanction plan from the seeded RNG: 1-in-3 chance of a sanction, a
+ * uniform pick across the active sanction pool (1/N per variant) and a scheduled matchday.
+ */
+export function rollFaSanctionPlan(rng: RNG, firstMatchday: number, lastMatchday: number): FaSanctionPlan | null {
+  if (!rng.chance(FA_SANCTION_CHANCE)) return null;
+  const def = rng.pick(SCANDAL_EVENTS);
+  return { id: def.id, matchday: rng.int(firstMatchday, lastMatchday) };
+}
+
+/**
+ * Player-ban scandals (doping / betting) suspend 1-3 players. FFP instead docks 6, 9 or 12 league
+ * points and puts the club under a transfer embargo for the rest of the season.
+ */
+function applyFfpSanction(state: SaveState, rng: RNG, def: ScandalEventDef): ScandalEventDef {
+  const points = rng.pick(FFP_POINTS);
+  const row = rowOf(state.league.table, state.clubId);
+  row.pts -= points;
+  state.ffpEmbargoSeason = state.season;
+  state.ffpPointsDeducted = points;
+  state.scandalThisSeason = true;
+  const text = def.text([]);
+  state.scandalAlert = {
+    id: def.id,
+    title: def.title,
+    text,
+    playerIds: [],
+    pointsDeducted: points,
+    embargo: true,
+  };
+  state.log.unshift({
+    date: formatDate(state.date),
+    text: `SCANDAL — ${def.title}: ${text} (-${points} pts · Transfer embargo)`,
+  });
+  return def;
+}
+
+/**
+ * Fires the pre-rolled run sanction on its scheduled matchday (once per season). Runs created
+ * before the pre-roll plan existed (plan === undefined) fall back to the old per-matchday roll.
+ */
 export function rollScandal(state: SaveState, rng: RNG): ScandalEventDef | null {
   if (state.scandalThisSeason) return null;
-  if (!rng.chance(SCANDAL_CHANCE)) return null;
+  const plan = state.faSanctionPlan;
+  let def: ScandalEventDef;
+  if (plan === undefined) {
+    if (!rng.chance(SCANDAL_CHANCE)) return null;
+    def = rng.pick(SCANDAL_EVENTS);
+  } else {
+    if (!plan || plan.matchday !== state.matchday) return null;
+    const planned = SCANDAL_EVENTS.find((e) => e.id === plan.id);
+    if (!planned) return null;
+    def = planned;
+  }
+  if (def.id === 'ffp') return applyFfpSanction(state, rng, def);
   const club = teamById(state.league, state.clubId);
   const picked = pickScandalPlayers(state, rng, club);
   if (picked.length === 0) return null;
-  const def = rng.pick(SCANDAL_EVENTS);
   for (const p of picked) {
     p.suspendedUntilSeasonEnd = true;
     p.suspendedMatches = 0;
