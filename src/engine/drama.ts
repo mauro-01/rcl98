@@ -1,8 +1,8 @@
 import { RNG, useRng } from './rng';
 import { formatDate } from './dates';
 import { money, safetyMargin, teamById } from './league';
-import { resolveXI } from './matchSim';
-import type { Player, SaveState, Team } from './types';
+import { medicalReportEntry, resolveXI } from './matchSim';
+import type { Player, PostMatchInjury, SaveState, Team } from './types';
 
 export interface DramaOutcome {
   text: string;
@@ -11,6 +11,8 @@ export interface DramaOutcome {
   secondMorale: number;
   boardTrust: number;
   mood: number;
+  /** Set when the chosen option actually left a player injured (routed into MEDICAL REPORT). */
+  injury?: PostMatchInjury;
 }
 
 export interface DramaCtx {
@@ -61,6 +63,20 @@ function weekLabel(n: number): string {
   return `${n} week${n === 1 ? '' : 's'}`;
 }
 
+/** Event id of the training-ground scare: auto-rested instead of opening its dressing-room modal. */
+const TRAINING_SCARE_ID = 'injury';
+
+/** Applies the standard rest layoff after a training-ground scare and returns its report entry. */
+function restTrainingInjury(state: SaveState, player: Player, weeks: number): PostMatchInjury {
+  player.injuredWeeks = Math.max(1, Math.trunc(weeks));
+  player.morale = clamp(player.morale + 1, 0, 100);
+  state.log.unshift({
+    date: formatDate(state.date),
+    text: `${player.name} sits out ${weekLabel(player.injuredWeeks)} on the physio's table after a training-ground scare.`,
+  });
+  return medicalReportEntry(player);
+}
+
 function captainOf(club: Team): Player {
   return club.squad.slice().sort((a, b) => b.apps - a.apps || b.ovr - a.ovr)[0];
 }
@@ -87,21 +103,21 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
       `${c.player.name} storms into your office: "I am not here to sit on the bench. Play me or sell me." His agent is already on the phone.`,
     choices: [
       {
-        label: 'Promise him a run in the side',
+        label: 'Promise more minutes',
         apply: (c) =>
           c.player.traits.loyalty >= 50
             ? out(`"You won't regret this, boss." ${c.player.name} is fired up.`, { playerMorale: 18, teamMorale: 2 })
             : out(`${c.player.name} nods, but you can tell he does not believe a word of it.`, { playerMorale: 8 }),
       },
       {
-        label: 'Tell him to earn it on the training ground',
+        label: 'Earn it in training',
         apply: (c, rng) =>
           c.player.traits.ambition > 62 && rng.chance(0.65)
             ? out(`${c.player.name} rolls up his sleeves. The challenge clearly appeals.`, { playerMorale: 6, teamMorale: 2 })
             : out(`${c.player.name} mutters something about "no respect" and walks out.`, { playerMorale: -12, teamMorale: -2 }),
       },
       {
-        label: 'Put him on the transfer list',
+        label: 'Transfer-list him',
         apply: (c) => {
           c.player.transferable = true;
           c.player.listed = true;
@@ -426,25 +442,47 @@ function pickEvent(state: SaveState, rng: RNG): { def: DramaEventDef; target: Dr
   return null;
 }
 
-/** Called once per matchday. Roughly one event every 2-3 weeks. */
-export function rollDrama(state: SaveState, rng: RNG): void {
+/** Called once per matchday. Roughly one event every 2-3 weeks. Returns a scare injury entry when one lands. */
+export function rollDrama(state: SaveState, rng: RNG): PostMatchInjury | null {
   rollScandal(state, rng);
-  if (state.pendingDrama) return;
+  if (state.pendingDrama) return null;
   if (state.dramaCooldown > 0) {
     state.dramaCooldown--;
-    return;
+    return null;
   }
-  if (!rng.chance(0.5)) return;
+  if (!rng.chance(0.5)) return null;
   const picked = pickEvent(state, rng);
-  if (!picked) return;
+  if (!picked) return null;
+  state.dramaCooldown = rng.int(0, 1);
+  if (picked.def.id === TRAINING_SCARE_ID) {
+    // Never opens the interactive DRESSING ROOM — TRAINING GROUND SCARE modal: auto-rest into the Medical Bay.
+    const club = teamById(state.league, state.clubId);
+    const player = club.squad.find((p) => p.id === picked.target.playerId);
+    if (!player) return null;
+    return restTrainingInjury(state, player, picked.target.weeks ?? 2);
+  }
   state.pendingDrama = {
     eventId: picked.def.id,
     playerId: picked.target.playerId,
     secondPlayerId: picked.target.secondPlayerId,
     weeks: picked.target.weeks,
   };
-  state.dramaCooldown = rng.int(0, 1);
   state.log.unshift({ date: formatDate(state.date), text: `DRESSING ROOM: ${picked.def.title}` });
+  return null;
+}
+
+/**
+ * Older v10 saves can still hold a pending training-ground scare. Rest the player and clear the
+ * pending drama instead of ever opening the interactive popup.
+ */
+export function autoResolvePendingTrainingInjury(state: SaveState): PostMatchInjury | null {
+  const pending = state.pendingDrama;
+  if (!pending || pending.eventId !== TRAINING_SCARE_ID) return null;
+  state.pendingDrama = null;
+  const club = teamById(state.league, state.clubId);
+  const player = club.squad.find((p) => p.id === pending.playerId);
+  if (!player) return null;
+  return restTrainingInjury(state, player, pending.weeks ?? 2);
 }
 
 export function currentDrama(state: SaveState): { def: DramaEventDef; ctx: DramaCtx } | null {
@@ -470,10 +508,13 @@ export function resolveDrama(state: SaveState, choiceIdx: number): DramaOutcome 
     state.pendingDrama = null;
     return null;
   }
+  const before = cur.ctx.player.injuredWeeks;
   const outcome = useRng(state, (rng) => choice.apply(cur.ctx, rng));
   applyOutcome(state, cur.ctx, outcome);
   state.log.unshift({ date: formatDate(state.date), text: outcome.text });
   state.pendingDrama = null;
+  // Only a confirmed layoff (a new injury) surfaces in the consolidated MEDICAL REPORT.
+  if (cur.ctx.player.injuredWeeks > before) outcome.injury = medicalReportEntry(cur.ctx.player);
   return outcome;
 }
 

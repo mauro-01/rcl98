@@ -1,9 +1,19 @@
 import { RNG } from './rng';
 import { arrowFor, lineOf } from './generator';
-import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, Team } from './types';
+import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, PostMatchInjury, Team } from './types';
 
 export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-5-1', '5-3-2'];
 export const MENTALITIES: Mentality[] = ['DEFEND', 'BALANCED', 'ATTACK'];
+
+/** Severity band for a layoff length, shared by every MEDICAL REPORT source. */
+export function injurySeverity(weeks: number): PostMatchInjury['severity'] {
+  return weeks >= 6 ? 'SEVERE' : weeks >= 3 ? 'MODERATE' : 'MINOR';
+}
+
+/** Consolidated MEDICAL REPORT row for a player who is out injured. */
+export function medicalReportEntry(p: Player, weeks: number = p.injuredWeeks): PostMatchInjury {
+  return { id: p.id, name: p.name, pos: p.pos, ovr: p.ovr, weeks, severity: injurySeverity(weeks) };
+}
 
 /** A formation slot: the role it asks for and where it sits on the tactics pitch (0-100, own goal at the bottom). */
 export interface Slot {
@@ -609,6 +619,7 @@ export function createLiveMatch(home: Team, away: Team, opts: LiveMatchOpts, see
     preMood: opts.preMood,
     autoManage: opts.autoManage,
     venue: opts.venue,
+    newInjuries: [],
   };
 }
 
@@ -872,6 +883,7 @@ function rollInjury(live: LiveMatch, key: MatchSide): void {
   const p = rng.pick(side.onPitch);
   // Roughly 4% of match injuries are a serious 8-week layoff.
   p.injuredWeeks = rng.chance(0.04) ? 8 : rng.int(1, 5);
+  if (side.isPlayer) live.newInjuries.push({ playerId: p.id, weeks: p.injuredWeeks });
   p.lastRating -= 0.4;
   addEvent(live, 'injury', key, `${live.minute}' INJURY: ${p.name} (${side.short}) is down and cannot continue.`);
   if (side.subsUsed < 3) {

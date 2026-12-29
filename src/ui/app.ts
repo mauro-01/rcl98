@@ -8,6 +8,7 @@ import type {
   Mentality,
   Player,
   Pos,
+  PostMatchInjury,
   SaveState,
   Team,
   TeamFocus,
@@ -38,6 +39,7 @@ import {
   saveGame,
   sendToDoctor,
   simulateToSeasonEnd,
+  topUpSquadMorale,
   tickSession,
   TOTAL_MATCHDAYS,
 } from '../engine/game';
@@ -94,7 +96,6 @@ import {
 import {
   ATTR_LABELS,
   EXTRA_TRAINING_POINT_COST,
-  MAX_INDIVIDUAL_PROGRAMS,
   TEAM_FOCUSES,
   allocateTeamPoints,
   buyExtraTrainingPoint,
@@ -108,7 +109,7 @@ import {
 } from '../engine/training';
 import { POS_ORDER, academySigningFee, academyWage, calcOvr, presidentBriefing } from '../engine/generator';
 import { RNG, mixSeed } from '../engine/rng';
-import { currentDrama, resolveDrama } from '../engine/drama';
+import { autoResolvePendingTrainingInjury, currentDrama, resolveDrama } from '../engine/drama';
 import { renderMatchView } from './matchView';
 import { boothLines, routineBoothLine, type BoothLine } from './cams';
 
@@ -148,6 +149,7 @@ type DialogState =
   | { kind: 'offer' }
   | { kind: 'makeoffer'; playerId: string; name: string; value: number }
   | { kind: 'release'; playerId: string; name: string; value: number }
+  | { kind: 'medical'; injuries: PostMatchInjury[]; note?: string }
   | { kind: 'counteroffer'; offerId: string; playerId: string; name: string; value: number; currentFee: number }
   | {
       kind: 'terms';
@@ -212,6 +214,8 @@ interface Ui {
   attrStaged: Partial<Record<AttrKey, number>>;
   /** Staged extra team training points awaiting CONFIRM (UI only until committed). */
   tpStaged: number;
+  /** Transient queue: this match's injury report, shown once the FULL TIME alert is dismissed. */
+  pendingMedical: PostMatchInjury[];
 }
 
 let state: SaveState;
@@ -251,6 +255,7 @@ function freshUi(): Ui {
     attrPlayerId: null,
     attrStaged: {},
     tpStaged: 0,
+    pendingMedical: [],
   };
 }
 
@@ -404,6 +409,8 @@ function signedMoney(k: number): string {
 /** Cumulative budget movements since the takeover, reconciled against the live budget. */
 function ledgerHtml(): string {
   const l = state.ledger;
+  // Display grouping only: all training spend (attribute bench + extra team points) reads as one row.
+  const trainingSpend = l.training + l.trainingPoints;
   const net =
     state.initialBudget +
     l.transferIn +
@@ -413,8 +420,7 @@ function ledgerHtml(): string {
     l.wages -
     l.doctor -
     l.recovery -
-    l.training -
-    l.trainingPoints -
+    trainingSpend -
     l.releasePenalty;
   const section = (label: string): string =>
     `<tr class="ledger-section"><td colspan="2">${label}</td></tr>`;
@@ -429,10 +435,9 @@ function ledgerHtml(): string {
     ${section('MONEY OUT')}
     ${row('Transfer fees', -l.transferOut)}
     ${row('Salaries', -l.wages)}
-    ${row('Specialist/Doctor', -l.doctor)}
-    ${row('Recovery & Camp', -l.recovery)}
-    ${row('Attribute training', -l.training)}
-    ${row('Extra training points', -l.trainingPoints)}
+    ${row('Medical bills', -l.doctor)}
+    ${row('Recovery & Morale', -l.recovery)}
+    ${row('Training', -trainingSpend)}
     ${row('Release penalties', -l.releasePenalty)}
     ${row('NET BALANCE', net, 'ledger-net')}
   </tbody></table>`;
@@ -934,9 +939,7 @@ function advisoryPanelHtml(club: Team): string {
   const batchRow =
     pending.length === 0
       ? ''
-      : `<div class="assist-row assist-suggestion assist-batch"><span>${pending.length} ADVISORY TIP${
-          pending.length === 1 ? '' : 'S'
-        } — optional, nothing is applied automatically.</span>
+      : `<div class="assist-row assist-suggestion assist-batch"><span>${pending.length} ADVISORY TIP${pending.length === 1 ? '' : 'S'}</span>
         <span class="assist-btns"><button data-action="assist-accept-all" title="Apply every advisory tip to the team sheet">ACCEPT ALL</button> <button data-action="assist-reject-all" title="Dismiss every advisory tip">REJECT ALL</button></span></div>`;
   return `${batchRow}${pendingRows}${logRows}`;
 }
@@ -1142,7 +1145,7 @@ function squadHtml(): string {
           </div>
         </div>
         <div class="panel assist-panel">
-          <h2>ASSISTANT MANAGER — ADVISORY</h2>
+          <h2>ASSISTANT MANAGER SUGGESTIONS</h2>
           ${advisoryHtml}
         </div>
       </div>
@@ -1257,7 +1260,7 @@ function transfersHtml(): string {
   const club = currentClub(state);
   const freeUsed = freeAgentSigningsUsed(state);
   const freeCapReached = freeAgentCapReached(state);
-  const freeCapTip = `Free-agent cap reached: ${freeUsed}/${FREE_AGENT_WINDOW_CAP} signed this transfer window. Pay a transfer fee to add more players.`;
+  const freeCapTip = `Free-agent cap reached: ${freeUsed}/${FREE_AGENT_WINDOW_CAP} signed this transfer window.`;
   const freeCapAlertSig = `${state.season}|${open}|${freeUsed}`;
   const freeCapAlertHtml =
     ui.freeCapAlertClosed === freeCapAlertSig
@@ -1269,7 +1272,7 @@ function transfersHtml(): string {
         }</b><button class="mini warn-close" data-action="close-free-cap-alert" title="Close free-agent limit alert">× CLOSE</button></div>${esc(
           freeCapReached
             ? freeCapTip
-            : `Max ${FREE_AGENT_WINDOW_CAP} free-agent signings per transfer window (${freeUsed}/${FREE_AGENT_WINDOW_CAP} used). Further additions need a transfer fee.`,
+            : `Max ${FREE_AGENT_WINDOW_CAP} free-agent signings per transfer window (${freeUsed}/${FREE_AGENT_WINDOW_CAP} used).`,
         )}</div>`;
   const squadFull = club.squad.length >= SQUAD_LIMIT;
   const squadFullAlertSig = `${state.season}|${open}|${club.squad.length}`;
@@ -1420,7 +1423,7 @@ function transfersHtml(): string {
         <div class="muted">${
           open
             ? `Transfer window closes ${formatDate(DEADLINE_DATE)}.`
-            : 'No deals can be done until transfer window.'
+            : 'No deals can be done until transfer window opens.'
         }</div>
       </div>
       <div class="panel">
@@ -1439,9 +1442,8 @@ function transfersHtml(): string {
                 `<option value="${v}" ${ui.filter.mode === v ? 'selected' : ''}>${v === 'BUY' ? 'CLUB PLAYERS' : v === 'FREE' ? 'FREE AGENTS' : 'ALL'}</option>`,
             )
             .join('')}</select></label>
-          <label>MAX VALUE £k <input type="number" data-change="f-max" value="${ui.filter.maxFee ?? ''}" min="0" step="50"></label>
           <button class="${ui.filter.hideOverBudget ? 'active' : ''}" data-action="toggle-funds" title="Hide players whose transfer fee plus salary exceeds your ${money(state.budget)} team budget">FUNDS AVAILABLE</button>
-          <button class="${ui.filter.tacticOnly ? 'active' : ''}" data-action="toggle-tactic" title="Only show roles that exist in your ${state.formation} formation">FORMATION FIT</button>
+          <button class="${ui.filter.tacticOnly ? 'active' : ''}" data-action="toggle-tactic" title="Only show roles that fit your ${state.formation} formation">FORMATION FIT</button>
           <button class="${ui.filter.listedOnly ? 'active' : ''}" data-action="toggle-listed" title="Only show transfer-listed players — they accept lower fees and softer salaries">LISTED</button>
           <button data-action="clear-filters" title="Reset role, market, max value, team budget, tactic, listed filter and sorting">CLEAR FILTERS</button>
         </div>
@@ -1463,9 +1465,9 @@ function transfersHtml(): string {
       <div class="panel">
         <h2>STATUS LEGEND</h2>
         <div class="status-legend">
-          <div class="status-legend-item"><span class="legend-term"><span class="badge-listed">LISTED</span></span><span>Transfer-listed by their club — cheaper fees, softer salaries.</span></div>
-          <div class="status-legend-item"><span class="legend-term"><span class="badge-own">P1 SQUAD</span></span><span>Your own squad, not for sale.</span></div>
-          <div class="status-legend-item"><span class="legend-term"><span class="badge-suspended">SUSPENDED</span></span><span>Banned until the end of the season after an FA scandal — no transfer.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-listed">LISTED</span></span><span>Transfer-listed by their club.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-own">P1 SQUAD</span></span><span>Your own squad.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-suspended">SUSPENDED</span></span><span>Banned until the end of the season after an FA scandal.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">BLACKLISTED</span></span><span>Club has blacklisted you for the rest of the season — bottom-five relegation rivals may do this the moment you bid.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">REFUSES</span></span><span>Will not join a relegation battle.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-locked">LOCKED</span></span><span>Already moved this window — won't move again.</span></div>
@@ -1502,15 +1504,14 @@ function trainingHtml(): string {
     const cellMax = pts + free;
     return `<div class="tp-cell" title="${esc(f.desc)}">
       <div class="tp-cell-head"><b>${f.label.toUpperCase()}${f.key === 'reflexes' || f.key === 'handling' || f.key === 'positioning' ? ' (GK only)' : ''}</b></div>
-      <div class="tp-cell-ctl">
-        <button class="mini" data-action="train-dec:${f.key}" ${pts <= 0 ? 'disabled' : ''} title="Take one point out of ${f.label}">-</button>
-        <input class="tp-slider" type="range" min="0" max="${cellMax}" step="1" value="${pts}" data-change="train-set:${f.key}" title="Assign 0-${cellMax} point(s) to ${f.label}">
-        <button class="mini" data-action="train-inc:${f.key}" ${free <= 0 ? 'disabled' : ''} title="Put one point into ${f.label}">+</button>
-        <span class="train-pts mono" title="${pts} point(s) assigned to ${f.label}">${pts}</span>
-      </div>
       <div class="tp-cell-meter">
         <div class="meter"><div class="meter-fill" style="width:${prog}%"></div></div>
-        <span class="mono">${Math.round(prog)}%</span>
+        <span class="mono tp-cell-pct">${Math.round(prog)}%</span>
+        <span class="tp-cell-ctl">
+          <button class="mini" data-action="train-dec:${f.key}" ${pts <= 0 ? 'disabled' : ''} title="Take one point out of ${f.label}">-</button>
+          <input class="tp-points mono" type="number" inputmode="numeric" min="0" max="${cellMax}" step="1" value="${pts}" data-change="train-set:${f.key}" title="${pts} point(s) assigned to ${f.label} — 0-${cellMax} available">
+          <button class="mini" data-action="train-inc:${f.key}" ${free <= 0 ? 'disabled' : ''} title="Put one point into ${f.label}">+</button>
+        </span>
       </div>
     </div>`;
   };
@@ -1519,16 +1520,15 @@ function trainingHtml(): string {
       <div class="tp-cell-head"><b>BUY EXTRA POINTS</b><span class="tp-buy-price">${money(EXTRA_TRAINING_POINT_COST)} each</span></div>
       <div class="tp-cell-ctl tp-buy-ctl">
         <button class="mini" data-action="tp-sub" ${stagedTp <= 0 ? 'disabled' : ''} title="Remove one staged point">-</button>
-        <span class="mono tp-buy-status" title="${stagedTp} point(s) staged at ${money(EXTRA_TRAINING_POINT_COST)} each">${stagedTp} staged · ${money(tpCost)}</span>
+        <span class="mono tp-buy-count" title="${stagedTp} point(s) staged at ${money(EXTRA_TRAINING_POINT_COST)} each">${stagedTp}</span>
         <button class="mini" data-action="tp-add" ${stagedTp >= maxTp ? 'disabled' : ''} title="${
           stagedTp >= maxTp
             ? `Team budget (${money(state.budget)}) cannot cover another ${money(EXTRA_TRAINING_POINT_COST)} point`
             : `Stage +1 extra training point (${money(EXTRA_TRAINING_POINT_COST)})`
         }">+</button>
-      </div>
-      <div class="tp-buy-actions">
-        <button class="mini" data-action="tp-cancel" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard the staged points — no budget change">CANCEL</button>
+        <span class="mono tp-buy-cost" title="Total cost of the staged points">${money(tpCost)}</span>
         <button class="mini" data-action="tp-confirm" ${tpAfford ? '' : 'disabled'} title="Buy the staged extra training points in one debit">CONFIRM</button>
+        <button class="mini" data-action="tp-cancel" ${stagedTp <= 0 ? 'disabled' : ''} title="Discard the staged points — no budget change">CANCEL</button>
       </div>
     </div>`;
   // Explicit 5x2 column-major pairing (left column rows 1-5, right column rows 1-5).
@@ -1609,7 +1609,6 @@ function trainingHtml(): string {
             <span class="mono">—</span>
           </div>`;
       return `<div class="train-ind">
-        <div class="train-ind-head">PROGRAMME ${i + 1}${player ? ` — ${player.name.toUpperCase()}` : ''}</div>
         <div class="row train-prog-row">
           <label>PLAYER <select data-change="train-player:${i}"><option value="">— pick a player —</option>${playerOpts}</select></label>
           <label>A <select data-change="train-attrA:${i}">${attrOpts(prog.attrA)}</select></label>
@@ -1623,7 +1622,7 @@ function trainingHtml(): string {
   const campRows = CAMP_SESSIONS.map((s) => {
     const afford = state.budget >= s.cost;
     return `<div class="camp-row">
-      <div class="camp-label"><b>${s.label.toUpperCase()}</b> — <span class="muted">${s.desc}</span><br><span class="muted">${s.effect}</span></div>
+      <div class="camp-label"><b>${s.label.toUpperCase()}</b><br><span class="muted">${s.desc}</span></div>
       <button class="mini" data-action="camp:${s.id}" ${afford ? '' : 'disabled'} title="${
         afford
           ? `Costs ${money(s.cost)} from the team budget`
@@ -1640,8 +1639,8 @@ function trainingHtml(): string {
   const physioTitle = !physioAfford
     ? `Costs ${money(PHYSIO_ONE_COST)} — team budget too low`
     : physioPick
-      ? `One-to-one physio for ${physioPick.name}: ${money(PHYSIO_ONE_COST)} from the team budget, +18 FIT`
-      : `Pick a player, then PHYSIO ${money(PHYSIO_ONE_COST)} from the team budget, +18 FIT`;
+      ? `One-to-one physio for ${physioPick.name}: ${money(PHYSIO_ONE_COST)} from the team budget, +10 FIT`
+      : `Pick a player, then PHYSIO ${money(PHYSIO_ONE_COST)} from the team budget, +10 FIT`;
   const physioHtml = `<div class="physio-row physio-pick-row">
       <label>PLAYER <select data-change="physio-pick">${physioOpts}</select></label>
       <button class="mini" data-action="physio-do" ${physioAfford && physioPick ? '' : 'disabled'} title="${physioTitle}">PHYSIO ${money(PHYSIO_ONE_COST)}</button>
@@ -1757,14 +1756,14 @@ function trainingHtml(): string {
   return `<div class="camp-layout">
     <div class="camp-col">
       <div class="panel">
-        <h2>TEAM TRAINING POINTS — ${used} / ${cap} ASSIGNED</h2>
-        <div class="tp-grid">${teamCells}</div>
+        <h2>TEAM TRAINING — ${used} / ${cap} POINTS ASSIGNED</h2>
         <div class="muted small">At 100% every fit player in the category gains +1; leftover progress pays out proportionally every week so no point is wasted.</div>
+        <div class="tp-grid">${teamCells}</div>
       </div>
       <div class="panel">
-        <h2>INDIVIDUAL FOCUS — UP TO ${MAX_INDIVIDUAL_PROGRAMS} PLAYERS, 2 ATTRIBUTES EACH</h2>
-        ${individualRows}
+        <h2>PERSONALIZED TRAINING</h2>
         <div class="muted small">At 100% every fit player in the category gains +2; leftover progress pays out proportionally every week so no point is wasted.</div>
+        ${individualRows}
       </div>
       <div class="panel attr-panel">
         <h2>ATTRIBUTE TRAINING (STAGED)</h2>
@@ -1784,16 +1783,18 @@ function trainingHtml(): string {
     </div>
     <div class="camp-col">
       <div class="panel">
-        <h2>RECOVERY &amp; MORALE — TRAINING CAMP BASE</h2>
-        <div class="muted small" style="margin-bottom:6px">Paid sessions come out of the team budget (${money(state.budget)}) and are logged under Recovery &amp; Camp in the Overview ledger. Book as often as the team budget allows — a session nobody needs is never charged.</div>
-        ${campRows}
-        <div class="camp-subhead">SINGLE-PLAYER PHYSIO — ${money(PHYSIO_ONE_COST)} EACH</div>
-        <div class="muted small" style="margin-bottom:4px">Targeted physio table for one tired player (+18 FIT, capped at 100). No charge if he is already at full fitness or out injured.</div>
+        <h2>TEAM RECOVERY &amp; MORALE</h2>
+        <div class="muted small" style="margin-bottom:6px">Buy activities for the team to improve their recovery and morale. FIT only applies to non injured players</div>
+        <div class="camp-grid">${campRows}</div>
+      </div>
+      <div class="panel">
+        <h2>SINGLE-PLAYER RECOVERY</h2>
+        <div class="muted small" style="margin-bottom:4px">Targeted physio table for one. Adds +10 FIT. Great for players coming out of an injury.</div>
         ${physioHtml}
       </div>
       <div class="panel progress-panel">
         <h2>SQUAD PROGRESS — OVR DELTA (${squadDelta > 0 ? `+${squadDelta}` : squadDelta})</h2>
-        <div class="muted small" style="margin-bottom:4px">Baseline OVR when you took over vs current OVR — gains from team focus, individual focus and paid attribute training. Climbers are highlighted.</div>
+        <div class="muted small" style="margin-bottom:4px">Baseline OVR when you took over vs current OVR. Climbers are highlighted.</div>
         <div class="table-scroll progress-scroll">
           <table class="grid progress-table">
             <thead><tr><th>POS</th><th>PLAYER</th><th class="num">BASELINE → NOW</th><th class="num">DELTA</th></tr></thead>
@@ -1803,7 +1804,7 @@ function trainingHtml(): string {
       </div>
       <div class="panel academy-panel">
         <h2>ACADEMY — YOUTH PROSPECTS (${academy.length})</h2>
-        <div class="muted small" style="margin-bottom:4px">Ten prospects a season, aged 16–18, balanced across GK / DEF / MID / ATT. Most are realistic youth-team standard; a rare wonderkid can hide in the pool. PROMOTE signs a formal youth contract: a signing fee (Transfer fees ledger) plus a weekly salary (Salaries ledger). The pool only re-rolls next season.</div>
+        <div class="muted small" style="margin-bottom:4px">10 prospects across all positions. Rare wonderkids may appear.</div>
         ${waiverBanner}
         <table class="grid academy-table">
           <thead><tr><th>POS</th><th>PLAYER</th><th>NAT</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">SIGNING FEE</th><th class="num">SALARY</th><th></th></tr></thead>
@@ -1836,14 +1837,41 @@ function isDeadlineMoment(): boolean {
   return state.date.day === 31 && state.date.month === 1 && state.date.year === 1999 && isWindowOpen(state);
 }
 
+/** Adds injuries to the pending consolidated MEDICAL REPORT queue, deduping by player id. */
+function queueMedicalReport(injuries: PostMatchInjury[]): void {
+  for (const inj of injuries) {
+    const i = ui.pendingMedical.findIndex((x) => x.id === inj.id);
+    if (i >= 0) ui.pendingMedical[i] = inj;
+    else ui.pendingMedical.push(inj);
+  }
+}
+
+/** Opens the consolidated MEDICAL REPORT from the pending queue (no-op when empty). */
+function openMedicalReport(note = ''): void {
+  const injuries = ui.pendingMedical;
+  ui.pendingMedical = [];
+  if (injuries.length === 0) return;
+  ui.dialog = { kind: 'medical', injuries, note };
+}
+
 function nextDialog(): void {
   if (ui.dialog) return;
+  // Legacy saves may hold a pending training-ground scare: auto-rest him, never open the popup.
+  const autoInjury = autoResolvePendingTrainingInjury(state);
+  if (autoInjury) {
+    queueMedicalReport([autoInjury]);
+    persist();
+  }
   if (state.verdict && !ui.verdictSeen) {
     ui.dialog = { kind: 'verdict' };
     return;
   }
   if (!ui.deadlineSeen && isDeadlineMoment()) {
     ui.dialog = { kind: 'deadline' };
+    return;
+  }
+  if (ui.pendingMedical.length > 0) {
+    openMedicalReport();
     return;
   }
   if (state.pendingDrama) {
@@ -1902,6 +1930,21 @@ function dialogHtml(): string {
     buttons =
       '<button class="big-btn" data-action="accept-contract">ACCEPT CONTRACT</button>' +
       '<button data-action="new-offer">NEW OFFER</button>';
+  } else if (dlg.kind === 'medical') {
+    const count = dlg.injuries.length;
+    const rows = dlg.injuries
+      .map(
+        (inj) =>
+          `<tr><td>${esc(inj.name)}</td><td>${inj.pos}</td><td class="num">${inj.ovr}</td><td>${inj.severity}</td><td class="num">${inj.weeks}w</td></tr>`,
+      )
+      .join('');
+    const noteHtml = dlg.note ? `<div class="warn-box" style="margin-bottom:8px">${esc(dlg.note)}</div>` : '';
+    title = 'MEDICAL REPORT';
+    icon = 'warn';
+    body = `${noteHtml}<div><b>${count} player${count === 1 ? '' : 's'} picked up an injury:</b></div>
+      <table class="grid medical-table" style="margin-top:8px"><thead><tr><th>PLAYER</th><th>POS</th><th class="num">OVR</th><th>INJURY</th><th class="num">OUT</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="muted small" style="margin-top:6px">All injured players are in the Medical Bay box on the Overview page.</div>`;
+    buttons = '<button data-action="medical-close">OK</button>';
   } else if (dlg.kind === 'release') {
     title = `RELEASE PLAYER — ${dlg.name}`;
     icon = 'warn';
@@ -2118,8 +2161,8 @@ function handleChange(rawKey: string, value: string): void {
       render();
       return;
     case 'train-set': {
-      const want = parseInt(value, 10);
-      if (!Number.isFinite(want)) return;
+      const parsed = parseInt(value, 10);
+      const want = Number.isFinite(parsed) ? parsed : 0;
       setTeamPoints(state, arg as TeamFocus, want);
       persist();
       render();
@@ -2284,6 +2327,13 @@ function handleAction(action: string): void {
       render();
       return;
     }
+    case 'morale-squad': {
+      const text = topUpSquadMorale(state);
+      persist();
+      ui.dialog = okDialog('TRAINING CAMP', 'info', esc(text));
+      render();
+      return;
+    }
     case 'physio-do': {
       if (!ui.physioSel) {
         ui.dialog = okDialog('PLAYER PHYSIO', 'warn', 'Pick a player from the dropdown first.');
@@ -2378,6 +2428,18 @@ function handleAction(action: string): void {
       return;
     }
     case 'dialog-close':
+      ui.dialog = null;
+      nextDialog();
+      render();
+      return;
+    case 'fulltime-close': {
+      ui.dialog = null;
+      openMedicalReport();
+      if (!ui.dialog) nextDialog();
+      render();
+      return;
+    }
+    case 'medical-close':
       ui.dialog = null;
       nextDialog();
       render();
@@ -2677,7 +2739,16 @@ function handleAction(action: string): void {
     case 'drama': {
       const outcome = resolveDrama(state, parseInt(arg, 10));
       persist();
-      ui.dialog = okDialog('RESULT', 'info', esc(outcome ? outcome.text : 'The moment passes.'));
+      // The choice modal is still open here: clear it so the follow-up reply/medical dialog always shows.
+      ui.dialog = null;
+      if (outcome?.injury) {
+        // Confirmed training-ground layoff: merge into the same MEDICAL REPORT queue as match injuries.
+        queueMedicalReport([outcome.injury]);
+        openMedicalReport(outcome.text);
+      }
+      if (!ui.dialog) {
+        ui.dialog = okDialog('RESULT', 'info', esc(outcome ? outcome.text : 'The moment passes.'));
+      }
       render();
       return;
     }
@@ -3131,13 +3202,18 @@ function startFullSim(): void {
     .filter((_, i) => i !== session.playerIndex)
     .map((m) => esc(`${m.home.short} ${m.home.score}-${m.away.score} ${m.away.short}`))
     .join('<br>');
-  finishMatchday(state, session);
+  const injuries = finishMatchday(state, session);
   ui.selSlot = null;
   ui.benchSel = null;
   ui.assistLog = [];
   ui.assistShown = [];
   persist();
-  ui.dialog = okDialog('FULL TIME', 'info', `<b>${headline}</b><br><br><b>ELSEWHERE</b><br>${others}`);
+  const body = `<b>${headline}</b><br><br><b>ELSEWHERE</b><br>${others}`;
+  queueMedicalReport(injuries);
+  ui.dialog =
+    ui.pendingMedical.length > 0
+      ? msgDialog('FULL TIME', 'info', body, [{ label: 'OK', action: 'fulltime-close' }])
+      : okDialog('FULL TIME', 'info', body);
   render();
 }
 
@@ -3210,7 +3286,7 @@ const MAJOR_EVENT_KINDS = new Set(['goal', 'red', 'injury', 'pen', 'whistle']);
 function continueAfterMatch(): void {
   if (!ui.session) return;
   clearTick();
-  finishMatchday(state, ui.session);
+  const injuries = finishMatchday(state, ui.session);
   ui.session = null;
   ui.booth = null;
   ui.flash = '';
@@ -3219,7 +3295,9 @@ function continueAfterMatch(): void {
   ui.assistLog = [];
   ui.assistShown = [];
   persist();
-  nextDialog();
+  queueMedicalReport(injuries);
+  openMedicalReport();
+  if (!ui.dialog) nextDialog();
   render();
 }
 

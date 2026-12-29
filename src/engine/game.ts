@@ -3,7 +3,7 @@ import { formatDate, dateForMatchday, dateNum, DEADLINE_DATE, WINDOW_CLOSE_NUM, 
 import { createTable, fixturesForMatchday, money, positionOf, recordFixture, remainingFixtures, rowOf, safetyMargin, sortTable, teamById } from './league';
 import { generateFixtures } from './league';
 import { ACADEMY_POOL_SIZE, academySigningFee, academyWage, calcOvr, calcValue, calcWage, generateAcademyPool, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
-import { autoStartingXI, createLiveMatch, refillBench, resolveXI, simMinute, simToEnd, startingXIProblems } from './matchSim';
+import { autoStartingXI, createLiveMatch, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd, startingXIProblems } from './matchSim';
 import { rollDrama } from './drama';
 import {
   EMERGENCY_ACADEMY_WAIVERS,
@@ -26,6 +26,7 @@ import type {
   MatchdaySession,
   MoneyLedger,
   Player,
+  PostMatchInjury,
   ResultKind,
   SaveState,
   Team,
@@ -49,6 +50,9 @@ export function expressTreatmentCost(weeks: number): number {
 
 /** Single-player physio fee in £k, paid from the team budget. */
 export const PHYSIO_ONE_COST = 10;
+
+/** Squad-wide morale top-up fee in £k per +1 MOR, paid from the team budget. */
+export const MORALE_SQUAD_COST = 10;
 
 /** Staged attribute training fee in £k per attribute point, paid from the team budget. */
 export const ATTR_POINT_COST = 25;
@@ -84,10 +88,9 @@ export function recoverSquads(teams: Team[], rng: RNG, playedIds: ReadonlySet<st
   for (const t of teams) {
     for (const p of t.squad) {
       if (p.injuredWeeks > 0) {
+        // Injured players recover in the treatment room: no passive FIT gain while out.
+        // Once fit again they must rebuild match fitness (rest, camp sessions or single-player physio).
         p.injuredWeeks--;
-        // Injured players recover in the treatment room — unless they played this matchday.
-        if (!playedIds.has(p.id)) p.fitness = Math.min(100, p.fitness + 10);
-        if (p.injuredWeeks === 0) p.fitness = Math.max(p.fitness, 70);
       } else {
         // Starters who played keep their matchday drain: only a token top-up so nobody recovers to 100.
         // Bench / reserve players (who did not play) recover far more per matchday.
@@ -288,8 +291,8 @@ export function tickSession(session: MatchdaySession, minutes: number): void {
   }
 }
 
-/** Records all results, then runs the between-matchdays bookkeeping. */
-export function finishMatchday(state: SaveState, session: MatchdaySession): void {
+/** Records all results, then runs the between-matchdays bookkeeping. Returns this match's injury report. */
+export function finishMatchday(state: SaveState, session: MatchdaySession): PostMatchInjury[] {
   for (const m of session.live) {
     if (!m.finished) simToEnd(m);
   }
@@ -300,7 +303,26 @@ export function finishMatchday(state: SaveState, session: MatchdaySession): void
     for (const p of m.home.played) played.add(p.id);
     for (const p of m.away.played) played.add(p.id);
   }
-  concludeMatchday(state, session.fixtures[session.playerIndex], played);
+  const fresh = session.live[session.playerIndex].newInjuries.map((e) => e.playerId);
+  const trained = concludeMatchday(state, session.fixtures[session.playerIndex], played);
+  return injuryReportFor(state, [...fresh, ...trained]);
+}
+
+/** Consolidated MEDICAL REPORT entries for the given squad players, deduped and still in the treatment room. */
+export function injuryReportFor(state: SaveState, playerIds: readonly string[]): PostMatchInjury[] {
+  if (playerIds.length === 0) return [];
+  const club = currentClub(state);
+  const seen = new Set<string>();
+  const report: PostMatchInjury[] = [];
+  for (const id of playerIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const p = club.squad.find((x) => x.id === id);
+    // Matchday recovery has already ticked: only players still in the treatment room are reported.
+    if (!p || p.injuredWeeks <= 0) continue;
+    report.push(medicalReportEntry(p));
+  }
+  return report;
 }
 
 /** Instant sim: your match is played headless along with the other nine. */
@@ -442,21 +464,21 @@ export const CAMP_SESSIONS: CampSession[] = [
     id: 'CRYO',
     label: 'Cryo / Physio Recovery',
     cost: 100,
-    desc: 'Ice baths and physio tables for tired legs.',
+    desc: '+12 FIT',
     effect: '+12 FIT to every fit player under 90 fitness.',
   },
   {
     id: 'SPA',
     label: 'Yoga & Mobility / Spa Day',
     cost: 80,
-    desc: 'Low-impact mobility work and a sauna afternoon.',
+    desc: '+7 FIT +3 MOR',
     effect: '+7 FIT and +3 MOR to the fit squad.',
   },
   {
     id: 'DINNER',
     label: 'Team Dinner & Bonding',
     cost: 100,
-    desc: 'A night out for the whole squad and staff.',
+    desc: '+8 MOR',
     effect: '+8 MOR to the squad.',
   },
 ];
@@ -520,7 +542,7 @@ export function bookCampSession(state: SaveState, id: string): string {
 
 /**
  * One-to-one physio for a single player: debits the budget, logs the ledger line under
- * `recovery` and adds +18 FIT (clamped to 100). No charge when the player is already at
+ * `recovery` and adds +10 FIT (clamped to 100). No charge when the player is already at
  * full fitness or out injured.
  */
 export function physioOne(state: SaveState, playerId: string): string {
@@ -539,9 +561,31 @@ export function physioOne(state: SaveState, playerId: string): string {
   state.budget -= PHYSIO_ONE_COST;
   state.ledger.recovery += PHYSIO_ONE_COST;
   const before = Math.round(p.fitness);
-  p.fitness = Math.min(100, p.fitness + 18);
+  p.fitness = Math.min(100, p.fitness + 10);
   const after = Math.round(p.fitness);
   const text = `TRAINING CAMP: Individual physio — ${p.name} recovers from ${before} to ${after} FIT.`;
+  state.log.unshift({ date: formatDate(state.date), text });
+  return text;
+}
+
+/**
+ * Squad-wide morale top-up: +1 MOR to every fit player under 100, charged at
+ * `MORALE_SQUAD_COST` from the team budget and logged under `recovery` in the ledger.
+ * No charge when nobody would change or the budget cannot cover the session.
+ */
+export function topUpSquadMorale(state: SaveState): string {
+  const club = currentClub(state);
+  const eligible = club.squad.filter((p) => p.injuredWeeks === 0 && p.morale < 100);
+  if (eligible.length === 0) {
+    return 'TRAINING CAMP: Squad morale top-up — every fit player is already at maximum morale. No charge taken.';
+  }
+  if (state.budget < MORALE_SQUAD_COST) {
+    return `A squad morale top-up costs ${money(MORALE_SQUAD_COST)} — you only have ${money(state.budget)}.`;
+  }
+  state.budget -= MORALE_SQUAD_COST;
+  state.ledger.recovery += MORALE_SQUAD_COST;
+  for (const p of eligible) p.morale = clamp(p.morale + 1, 0, 100);
+  const text = `TRAINING CAMP: Morale top-up — ${eligible.length} player(s) gained +1 MOR.`;
   state.log.unshift({ date: formatDate(state.date), text });
   return text;
 }
@@ -701,7 +745,8 @@ export function applyAttributeTraining(state: SaveState, playerId: string, stage
   return text;
 }
 
-function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<string>): void {
+/** Runs the between-matchdays bookkeeping. Returns player ids who picked up a training injury this week. */
+function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<string>): string[] {
   // Season rollover: a changed season always rolls a fresh 10-prospect academy pool.
   ensureAcademyPool(state);
   const rng = new RNG(state.rngState);
@@ -762,12 +807,15 @@ function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<
   for (const p of club.squad) p.newSigningMatches = Math.max(0, (p.newSigningMatches ?? 0) - 1);
 
   // Weekly training (2 clicks set on the Training tab) + recovery.
+  const fitBefore = new Map(club.squad.map((p) => [p.id, p.injuredWeeks > 0]));
   for (const line of applyWeeklyTraining(state, rng)) {
     state.log.unshift({ date: formatDate(state.date), text: line });
   }
+  const trainingInjured = club.squad.filter((p) => !fitBefore.get(p.id) && p.injuredWeeks > 0).map((p) => p.id);
   recoverSquads(state.league.teams, rng, playedIds);
 
-  rollDrama(state, rng);
+  const scare = rollDrama(state, rng);
+  if (scare) trainingInjured.push(scare.id);
 
   // Season-long bans no longer bulk-add academy prospects: once per season the board grants three
   // emergency fee-free academy signings instead, surfaced with a clear notice.
@@ -806,6 +854,7 @@ function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<
     else if (state.fansMood <= 0) sackManager(state, 'FANS');
   }
   state.rngState = rng.state;
+  return trainingInjured;
 }
 
 export function playerAvgRating(p: Player): number {

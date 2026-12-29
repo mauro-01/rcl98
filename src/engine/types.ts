@@ -374,6 +374,20 @@ export interface LiveMatch {
   autoManage: boolean;
   /** Optional label, used by the player's match commentary header. */
   venue: string;
+  /** Transient: player's own squad injuries picked up during this match (never saved). */
+  newInjuries: { playerId: string; weeks: number }[];
+}
+
+/** One newly injured player surfaced in the consolidated post-match MEDICAL REPORT. */
+export interface PostMatchInjury {
+  id: string;
+  name: string;
+  pos: Pos;
+  ovr: number;
+  /** Weeks out as shown in the Medical Bay box. */
+  weeks: number;
+  /** Severity band derived from the layoff length. */
+  severity: 'MINOR' | 'MODERATE' | 'SEVERE';
 }
 
 export interface MatchdaySession {
