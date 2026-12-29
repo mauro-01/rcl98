@@ -195,8 +195,8 @@ interface Ui {
   flash: string;
   muted: boolean;
   crt: boolean;
-  /** Transient CRT toggle streak for the hidden seed dialog (never persisted). Resets at 10. */
-  crtToggleStreak: number;
+  /** Transient CRT toggle timestamps for the hidden seed dialog (never persisted). Only MD 20 counts, 5s sliding window. */
+  crtToggleAt: number[];
   timer: number | null;
   deadlineSeen: boolean;
   /** Starting team budget unmasked on the welcome letter for this roll. */
@@ -246,8 +246,8 @@ function freshUi(): Ui {
     boothBucket: 0,
     flash: '',
     muted: false,
-    crt: false,
-    crtToggleStreak: 0,
+    crt: loadCrtPref(),
+    crtToggleAt: [],
     timer: null,
     deadlineSeen: false,
     budgetRevealed: false,
@@ -266,6 +266,26 @@ function freshUi(): Ui {
 
 function defaultSeed(): number {
   return Math.floor(Math.random() * 900000) + 100000;
+}
+
+/** UI-only CRT preference; kept outside SaveState so saves and SAVE_VERSION stay untouched. */
+const CRT_PREF_KEY = 'rcl98_crt_enabled';
+
+function loadCrtPref(): boolean {
+  try {
+    return localStorage.getItem(CRT_PREF_KEY) === '1';
+  } catch (err) {
+    console.error('RCL98 CRT preference could not be read', err);
+    return false;
+  }
+}
+
+function saveCrtPref(on: boolean): void {
+  try {
+    localStorage.setItem(CRT_PREF_KEY, on ? '1' : '0');
+  } catch (err) {
+    console.error('RCL98 CRT preference could not be saved', err);
+  }
 }
 
 function persist(): void {
@@ -290,6 +310,8 @@ export function boot(el: HTMLElement): void {
 // ------------------------------------------------------------------ render
 
 function render(): void {
+  // Stale debug-combo clicks never survive a matchday change.
+  if (state.matchday !== 20) ui.crtToggleAt = [];
   const dlg = ui.dialog ? dialogHtml() : '';
   rootEl.innerHTML = `<div class="window">
       <div class="titlebar">
@@ -2286,15 +2308,23 @@ function handleAction(action: string): void {
       ui.squadFullAlertClosed = `${state.season}|${isWindowOpen(state)}|${currentClub(state).squad.length}`;
       render();
       return;
-    case 'crt':
+    case 'crt': {
       ui.crt = !ui.crt;
-      ui.crtToggleStreak += 1;
-      if (ui.crtToggleStreak >= 10) {
-        ui.crtToggleStreak = 0;
-        ui.dialog = { kind: 'debugseed', seed: String(state.seed) };
+      saveCrtPref(ui.crt);
+      if (state.matchday === 20) {
+        const now = Date.now();
+        ui.crtToggleAt = ui.crtToggleAt.filter((ts) => now - ts <= 5000);
+        ui.crtToggleAt.push(now);
+        if (ui.crtToggleAt.length >= 10) {
+          ui.crtToggleAt = [];
+          ui.dialog = { kind: 'debugseed', seed: String(state.seed) };
+        }
+      } else {
+        ui.crtToggleAt = [];
       }
       render();
       return;
+    }
     case 'slot': {
       const idx = parseInt(arg, 10);
       if (ui.benchSel !== null) {
