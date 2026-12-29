@@ -174,6 +174,8 @@ export interface PendingDrama {
   eventId: string;
   playerId: string;
   secondPlayerId: string | null;
+  /** Rolled layoff length for the training-ground injury scare (optional; normalised in loadGame). */
+  weeks?: number;
 }
 
 /** FA ruling surfaced as a prominent alert on the Overview tab after a doping / betting scandal. */

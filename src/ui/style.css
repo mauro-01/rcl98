@@ -819,21 +819,17 @@ input[type='number'] {
   box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf;
 }
 
-/* Round 35f: TEAM FORM box directly under NEXT MATCH — last five results as W/D/L badges. */
+/* Round 36: inline last-five form line directly under NEXT MATCH — no nested box. */
 .team-form {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   margin-top: 8px;
-  padding: 3px 5px;
-  background: #c0c0c0;
-  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
 }
 
 .team-form-label {
   font-size: 10px;
-  font-weight: bold;
-  letter-spacing: 1px;
+  color: #404040;
 }
 
 .team-form-chips {
@@ -1027,22 +1023,10 @@ input[type='number'] {
   margin-bottom: 2px;
 }
 
-.xi-row.xi-gk {
-  padding: 0 2px;
-}
-
 .xi-key {
   font-size: 9px;
   font-weight: bold;
   letter-spacing: 0.5px;
-}
-
-.xi-gk-badge {
-  background: #000080;
-  color: #ffffff;
-  text-align: center;
-  font-size: 8px;
-  padding: 0 1px;
 }
 
 .xi-track {
@@ -2040,7 +2024,7 @@ input[type='range']::-moz-range-thumb {
   letter-spacing: 0.5px;
 }
 
-/* League table zones: blue 1st-4th (Champions League), orange 5th (Europa League). */
+/* League table zones: blue 1st-4th (Continental Cup), orange 5th (Inter-League Cup). */
 .row-cl td {
   background: #c6dcff;
 }

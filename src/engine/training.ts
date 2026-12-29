@@ -242,7 +242,8 @@ export function applyWeeklyTraining(state: SaveState, rng: RNG): string[] {
     } else {
       prog.progress = next;
       if (p.fitness < 55 && rng.chance(0.22)) {
-        p.injuredWeeks = Math.max(p.injuredWeeks, rng.int(1, 2));
+        // Roughly 4% of training injuries are a serious 8-week layoff.
+        p.injuredWeeks = Math.max(p.injuredWeeks, rng.chance(0.04) ? 8 : rng.int(1, 2));
         p.morale = clamp(p.morale - 8, 0, 100);
         lines.push(`INJURY: ${p.name} broke down in an extra session — out for ${p.injuredWeeks} week(s).`);
       }

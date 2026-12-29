@@ -870,7 +870,8 @@ function rollInjury(live: LiveMatch, key: MatchSide): void {
   if (side.onPitch.length <= 1) return;
   if (!rng.chance(0.0006)) return;
   const p = rng.pick(side.onPitch);
-  p.injuredWeeks = rng.int(1, 5);
+  // Roughly 4% of match injuries are a serious 8-week layoff.
+  p.injuredWeeks = rng.chance(0.04) ? 8 : rng.int(1, 5);
   p.lastRating -= 0.4;
   addEvent(live, 'injury', key, `${live.minute}' INJURY: ${p.name} (${side.short}) is down and cannot continue.`);
   if (side.subsUsed < 3) {

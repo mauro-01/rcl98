@@ -18,16 +18,20 @@ export interface DramaCtx {
   club: Team;
   player: Player;
   second: Player | null;
+  /** Rolled layoff length in weeks (used by the training-ground injury scare). */
+  weeks: number;
 }
 
 export interface DramaChoiceDef {
-  label: string;
+  label: string | ((ctx: DramaCtx) => string);
   apply: (ctx: DramaCtx, rng: RNG) => DramaOutcome;
 }
 
 export interface DramaTarget {
   playerId: string;
   secondPlayerId: string | null;
+  /** Rolled layoff length in weeks for events that roll one (optional). */
+  weeks?: number;
 }
 
 export interface DramaEventDef {
@@ -49,6 +53,13 @@ function out(text: string, partial: Partial<Omit<DramaOutcome, 'text'>> = {}): D
 
 /** Flat disciplinary fine in £k per fined player. */
 const FINE_COST = 10;
+
+/** Express treatment fee in £k per week, paid from the team budget. */
+const EXPRESS_COST_PER_WEEK = 50;
+
+function weekLabel(n: number): string {
+  return `${n} week${n === 1 ? '' : 's'}`;
+}
 
 function captainOf(club: Team): Player {
   return club.squad.slice().sort((a, b) => b.apps - a.apps || b.ovr - a.ovr)[0];
@@ -155,38 +166,42 @@ export const DRAMA_EVENTS: DramaEventDef[] = [
       const club = teamById(state.league, state.clubId);
       const fit = club.squad.filter((p) => p.injuredWeeks === 0);
       if (fit.length < 2) return null;
-      return { playerId: rng.pick(fit).id, secondPlayerId: null };
+      // Most scares are 1-3 weeks; roughly 4% are a serious 8-week layoff.
+      const weeks = rng.chance(0.04) ? 8 : rng.int(1, 3);
+      return { playerId: rng.pick(fit).id, secondPlayerId: null, weeks };
     },
     text: (c) => `${c.player.name} went down clutching his hamstring in a rondo drill. The physio says it is tight, not torn — your call.`,
     choices: [
       {
-        label: 'Send him to a specialist (\u00a3150k) — clears him',
+        label: (c) => `Express treatment (${money(c.weeks * EXPRESS_COST_PER_WEEK)})`,
         apply: (c) => {
-          if (c.state.budget < 150) {
-            c.player.injuredWeeks = 1;
-            return out(`The specialist costs \u00a3150k and the budget cannot cover it. ${c.player.name} is wrapped up — OUT 1 WEEK.`, {
-              playerMorale: 1,
-            });
+          const cost = c.weeks * EXPRESS_COST_PER_WEEK;
+          if (c.state.budget < cost) {
+            c.player.injuredWeeks = c.weeks;
+            return out(
+              `Express treatment costs ${money(cost)} and the budget cannot cover it. ${c.player.name} is wrapped up — OUT ${weekLabel(c.weeks).toUpperCase()}.`,
+              { playerMorale: 1 },
+            );
           }
-          c.state.budget -= 150;
-          c.state.ledger.doctor += 150;
+          c.state.budget -= cost;
+          c.state.ledger.doctor += cost;
           c.player.injuredWeeks = 0;
           c.player.fitness = Math.max(c.player.fitness, 85);
-          return out(`${c.player.name} is passed fit on the spot. The specialist's \u00a3150k bill is paid once, from the team budget.`, {
+          return out(`${c.player.name} is passed fit on the spot. The ${money(cost)} express treatment bill is paid once, from the team budget.`, {
             playerMorale: 6,
             boardTrust: -1,
           });
         },
       },
       {
-        label: 'Rest him — OUT 2 WEEKS',
+        label: (c) => `Rest him (${weekLabel(c.weeks)})`,
         apply: (c) => {
-          c.player.injuredWeeks = 2;
-          return out(`${c.player.name} sits out the next two weeks on the physio's table.`, { playerMorale: 1 });
+          c.player.injuredWeeks = c.weeks;
+          return out(`${c.player.name} sits out ${weekLabel(c.weeks)} on the physio's table.`, { playerMorale: 1 });
         },
       },
       {
-        label: 'Play through it — risky',
+        label: 'Play through it (Injury could worsen)',
         apply: (c, rng) => {
           if (rng.chance(0.45)) {
             const weeks = rng.int(3, 5);
@@ -426,6 +441,7 @@ export function rollDrama(state: SaveState, rng: RNG): void {
     eventId: picked.def.id,
     playerId: picked.target.playerId,
     secondPlayerId: picked.target.secondPlayerId,
+    weeks: picked.target.weeks,
   };
   state.dramaCooldown = rng.int(0, 1);
   state.log.unshift({ date: formatDate(state.date), text: `DRESSING ROOM: ${picked.def.title}` });
@@ -440,7 +456,7 @@ export function currentDrama(state: SaveState): { def: DramaEventDef; ctx: Drama
   const player = club.squad.find((p) => p.id === pending.playerId);
   if (!player) return null;
   const second = pending.secondPlayerId ? club.squad.find((p) => p.id === pending.secondPlayerId) ?? null : null;
-  return { def, ctx: { state, club, player, second } };
+  return { def, ctx: { state, club, player, second, weeks: pending.weeks ?? 2 } };
 }
 
 export function resolveDrama(state: SaveState, choiceIdx: number): DramaOutcome | null {

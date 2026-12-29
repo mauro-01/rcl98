@@ -38,8 +38,13 @@ export const FIRST_MATCHDAY = 18;
 /** Bumped whenever the save schema changes; older saves are discarded. */
 export const SAVE_VERSION = 10;
 
-/** Specialist doctor fee in £k, paid from the team budget. */
-export const DOCTOR_COST = 150;
+/** Express treatment fee in £k per remaining week, paid from the team budget. */
+export const DOCTOR_COST_PER_WEEK = 50;
+
+/** Express treatment cost in £k to clear every remaining week of an injury. */
+export function expressTreatmentCost(weeks: number): number {
+  return Math.max(0, Math.trunc(weeks)) * DOCTOR_COST_PER_WEEK;
+}
 
 /** Single-player physio fee in £k, paid from the team budget. */
 export const PHYSIO_ONE_COST = 10;
@@ -399,24 +404,22 @@ export function permanenceChance(state: SaveState): number {
   return Math.round(clamp(base, 1, 99));
 }
 
-/** Sends an injured player to a specialist doctor: costs budget and cuts up to 2 weeks out. */
+/** Express treatment: clears every remaining week of an injury at £50k per remaining week. */
 export function sendToDoctor(state: SaveState, playerId: string): string {
   const club = currentClub(state);
   const p = club.squad.find((x) => x.id === playerId);
   if (!p) return 'Player not found.';
   if (p.injuredWeeks <= 0) return `${p.name} is not injured.`;
-  if (state.budget < DOCTOR_COST) {
-    return `The specialist costs ${money(DOCTOR_COST)} — you only have ${money(state.budget)}.`;
+  const cost = expressTreatmentCost(p.injuredWeeks);
+  if (state.budget < cost) {
+    return `Express treatment costs ${money(cost)} — you only have ${money(state.budget)}.`;
   }
-  state.budget -= DOCTOR_COST;
-  state.ledger.doctor += DOCTOR_COST;
+  state.budget -= cost;
+  state.ledger.doctor += cost;
   const before = p.injuredWeeks;
-  p.injuredWeeks = Math.max(0, p.injuredWeeks - 2);
-  if (p.injuredWeeks === 0) p.fitness = Math.max(p.fitness, 70);
-  const text =
-    p.injuredWeeks === 0
-      ? `SPECIALIST DOCTOR: ${p.name} is passed fit ahead of schedule (was out ${before} week(s)).`
-      : `SPECIALIST DOCTOR: ${p.name}'s recovery is cut from ${before} to ${p.injuredWeeks} week(s).`;
+  p.injuredWeeks = 0;
+  p.fitness = Math.max(p.fitness, 70);
+  const text = `EXPRESS TREATMENT: ${p.name} is passed fit ahead of schedule (was out ${before} week(s)) for ${money(cost)}.`;
   state.log.unshift({ date: formatDate(state.date), text });
   return text;
 }
@@ -1091,6 +1094,21 @@ function normaliseAcademyPool(state: SaveState): void {
  * Older v10 saves predate the 11/9 bench split: sanitise a persisted bench (squad members only,
  * never a starter, max 9) or seed the first 9 available non-XI players so reserves start at zero.
  */
+/**
+ * Older v10 saves predate the rolled weeks on a pending dressing-room injury scare: keep a clean
+ * 1-8 week value when present and drop anything invalid rather than dropping the save.
+ */
+function normalisePendingDrama(state: SaveState): void {
+  const pending = state.pendingDrama as { weeks?: unknown; [k: string]: unknown } | null | undefined;
+  if (!pending || typeof pending !== 'object') return;
+  const w = pending.weeks;
+  if (typeof w === 'number' && Number.isFinite(w) && w >= 1) {
+    pending.weeks = Math.max(1, Math.min(8, Math.trunc(w)));
+  } else {
+    delete pending.weeks;
+  }
+}
+
 function normaliseBench(state: SaveState): void {
   const club = state.league.teams.find((t) => t.id === state.clubId);
   if (!club) return;
@@ -1159,6 +1177,7 @@ export function loadGame(): SaveState | null {
     normaliseExtraTrainingPoints(parsed);
     normaliseAcademyPool(parsed);
     normaliseNationalities(parsed);
+    normalisePendingDrama(parsed);
     normaliseBench(parsed);
     return parsed;
   } catch (err) {

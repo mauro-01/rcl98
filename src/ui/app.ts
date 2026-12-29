@@ -16,11 +16,11 @@ import { formatDate } from '../engine/dates';
 import {
   ATTR_POINT_COST,
   CAMP_SESSIONS,
-  DOCTOR_COST,
   PHYSIO_ONE_COST,
   applyAttributeTraining,
   beginMatchday,
   bookCampSession,
+  expressTreatmentCost,
   fansMoodOf,
   clearSave,
   createGame,
@@ -519,20 +519,21 @@ function overviewHtml(): string {
     .filter((p) => p.injuredWeeks > 0)
     .slice()
     .sort((a, b) => b.injuredWeeks - a.injuredWeeks);
-  const canDoctor = state.budget >= DOCTOR_COST;
   const medicalHtml =
     injured.length === 0
       ? '<div class="muted small">Nobody in the treatment room.</div>'
-      : `<table class="grid medical-table"><thead><tr><th>PLAYER</th><th>POS</th><th class="num">OUT</th><th>DOCTOR</th></tr></thead><tbody>${injured
-          .map(
-            (p) =>
-              `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.injuredWeeks}w</td>
-              <td><button class="mini" data-action="doctor:${p.id}" ${canDoctor ? '' : 'disabled'} title="${
-                canDoctor
-                  ? `Specialist costs ${money(DOCTOR_COST)} from the team budget and cuts up to 2 weeks out`
-                  : `Specialist costs ${money(DOCTOR_COST)} — team budget too low`
-              }">SPECIALIST ${money(DOCTOR_COST)}</button></td></tr>`,
-          )
+      : `<table class="grid medical-table"><thead><tr><th>PLAYER</th><th>POS</th><th class="num">OVR</th><th class="num">OUT</th><th>DOCTOR</th></tr></thead><tbody>${injured
+          .map((p) => {
+            const cost = expressTreatmentCost(p.injuredWeeks);
+            const canTreat = state.budget >= cost;
+            const weekWord = p.injuredWeeks === 1 ? 'week' : 'weeks';
+            return `<tr><td>${p.name}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td class="num">${p.injuredWeeks}w</td>
+              <td><button class="mini" data-action="doctor:${p.id}" ${canTreat ? '' : 'disabled'} title="${
+                canTreat
+                  ? `Express treatment costs ${money(cost)} from the team budget and clears the remaining ${p.injuredWeeks} ${weekWord} out`
+                  : `Express treatment costs ${money(cost)} — team budget too low`
+              }">Express treatment (${money(cost)})</button></td></tr>`;
+          })
           .join('')}</tbody></table>`;
 
   return `${scandalAlertHtml()}<div class="row">
@@ -540,7 +541,7 @@ function overviewHtml(): string {
       <div class="panel">
         <div>${nextFixture}</div>
         <div class="team-form">
-          <span class="team-form-label">TEAM FORM</span>
+          <span class="team-form-label">Last five games:</span>
           <span class="team-form-chips">${teamFormHtml}</span>
         </div>
         <div style="margin-top:12px">${actions}</div>
@@ -559,7 +560,7 @@ function overviewHtml(): string {
         <h2>BOARD &amp; FANS</h2>
         ${meterHtml('BOARD TRUST', state.boardTrust, `${state.boardTrust}%`)}
         ${meterHtml('FANS MOOD', state.fansMood, mood)}
-        <div class="muted small" style="margin-top:8px">If either of this reaches 0%, you are sacked</div>
+        <div class="muted small" style="margin-top:8px">If either of these reaches 0%, you are sacked.</div>
       </div>
       <div class="panel${permSafe ? ' perm-safe' : permRelegated ? ' perm-releg' : ''}">
         <h2>PERMANENCE CHANCE${permSafe ? ' <span class="perm-safe-badge" title="Mathematically safe from relegation">SAFE!</span>' : ''}${
@@ -571,7 +572,7 @@ function overviewHtml(): string {
             ? '<div class="perm-safe-note">MATHEMATICALLY SAFE — the bottom three can no longer catch you. Relegation is impossible.</div>'
             : permRelegated
               ? '<div class="perm-releg-note">MATHEMATICALLY RELEGATED — even winning every remaining match cannot lift you out of the bottom three.</div>'
-              : '<div class="muted small">Squad quality, points cushion, remaining fixtures and recent form. Winning runs and stronger signings push it up; it recalculates after every match and transfer.</div>'
+              : '<div class="muted small">Projected odds of staying up based on your squad, points gap, fixtures and form. Updates after every match and transfer.</div>'
         }
       </div>
       <div class="panel">
@@ -988,8 +989,8 @@ function xiSummaryHtml(team: Team, notesHtml: string): string {
       <span class="xi-risk-label">INJURY RISK</span>
       <span class="xi-pill xi-risk-${s.injuryRisk.toLowerCase()}">${riskText}</span>
     </div>
-    <div class="xi-row xi-gk">
-      <span class="xi-key xi-gk-badge">GK</span>
+    <div class="xi-row">
+      <span class="xi-key">GK</span>
       ${xiTrackHtml(s.gk, xiStrengthColor(s.gk))}
       <span class="xi-val mono">${s.gk}</span>
     </div>
@@ -1220,7 +1221,7 @@ function leagueHtml(): string {
           <th class="num">#</th><th>CLUB</th><th class="num">P</th><th class="num">W</th><th class="num">D</th><th class="num">L</th>
           <th class="num">GF</th><th class="num">GA</th><th class="num">GD</th><th class="num">PTS</th>
         </tr></thead><tbody>${rows}</tbody></table>
-        <div class="muted small" style="margin-top:4px">Blue 1st–4th: Champions League · Orange 5th: Europa League · Red 18th–20th: Relegation</div>
+        <div class="muted small" style="margin-top:4px">Blue 1st–4th: Continental Cup · Orange 5th: Inter-League Cup · Red 18th–20th: Relegation</div>
       </div>
       <div class="leaders-row">
         <div class="panel">
@@ -1414,15 +1415,15 @@ function transfersHtml(): string {
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
       <div class="panel">
-        <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — TEAM BUDGET ${money(state.budget)} — SQUAD ${club.squad.length}</h2>
-        <div class="muted">${open ? 'PAY TRANSFER FEE pays the Transfer fee shown. MAKE AN OFFER opens a fee slider — clubs may accept, counter, reject, or BLACKLIST you after a lowball. Every signing pays the fee plus the player\'s salary out of your team budget.' : 'The window is shut. No deals can be done until next season.'}</div>
+        <h2>TRANSFER WINDOW — ${open ? 'OPEN UNTIL 31 JAN' : 'CLOSED'} — TEAM BUDGET ${money(state.budget)} — SQUAD SIZE: ${club.squad.length}/${SQUAD_LIMIT}</h2>
+        ${open ? '' : '<div class="muted">The window is shut. No deals can be done until next season.</div>'}
       </div>
       <div class="panel">
         <h2>BIDS FOR YOUR PLAYERS</h2>
         ${offersHtml}
       </div>
       <div class="panel">
-        <h2>WANTED LIST — SHOWING ${rows.length} OF ${total} PLAYERS</h2>
+        <h2>PLAYER LIST — SHOWING ${rows.length} OF ${total} PLAYERS</h2>
         <div class="row filter-row">
           <label>ROLE <select data-change="f-pos">${roleOptions
             .map((v) => `<option value="${v}" ${ui.filter.pos === v ? 'selected' : ''}>${v}</option>`)
@@ -1467,12 +1468,11 @@ function transfersHtml(): string {
       </div>
       <div class="panel">
         <h2>RIVAL TRANSFERS / RUMOURS</h2>
-        <div class="muted small" style="margin-bottom:4px">Relegation rivals circling the same targets. VIEW jumps to the player; PAY TRANSFER FEE gazumps them at the asking price. Rival offers only appear while the window is open.</div>
+        <div class="muted small" style="margin-bottom:4px">Players our relegation rivals are interested in. Signing them could weaken their chances.</div>
         ${rumourHtml}
       </div>
       <div class="panel">
         <h2>LATEST TRANSFERS</h2>
-        <div class="muted small" style="margin-bottom:4px">Append-only ledger of completed moves. Moved players are locked for the rest of the window — joined in last transfer window, won't move again.</div>
         ${transferLogHtml}
       </div>
     </div>
@@ -1857,12 +1857,18 @@ function dialogHtml(): string {
     title = `DRESSING ROOM — ${cur.def.title}`;
     icon = cur.def.icon;
     body = cur.def.text(cur.ctx);
-    buttons = cur.def.choices.map((c, i) => `<button data-action="drama:${i}">${c.label}</button>`).join('');
+    buttons = cur.def.choices
+      .map((c, i) => {
+        const label = typeof c.label === 'function' ? c.label(cur.ctx) : c.label;
+        return `<button data-action="drama:${i}">${label}</button>`;
+      })
+      .join('');
   } else if (dlg.kind === 'deadline') {
     title = 'DEADLINE DAY — 31 JANUARY 1999';
     icon = 'warn';
-    body = deadlineBody();
-    buttons = '<button data-action="deadline-close">CLOSE THE WINDOW</button>';
+    body = 'The transfer window ends today at midnight. Last chance to make transfers.';
+    buttons =
+      '<button data-action="deadline-transfers">Go to Transfers</button><button data-action="deadline-close">Close</button>';
   } else if (dlg.kind === 'verdict') {
     const v = state.verdict;
     if (!v) return '';
@@ -1991,41 +1997,6 @@ function offerBodyHtml(): string {
       ${fact('REALISTIC SURVIVAL ODDS', `${brief.oddsPct}%`)}
     </table>
   </div>`;
-}
-
-function deadlineBody(): string {
-  const club = currentClub(state);
-  const resolved = resolveXI(club, state.startingXI, state.formation, true);
-  const xiIds = new Set(resolved.xi.map((p) => p.id));
-  const benchIds = new Set(refillBench(club.squad, state.startingXI, state.bench));
-  const specials = state.freeAgents.filter((p) => state.deadlineSpecials.includes(p.id));
-  let html = '<div><b>The window slams shut at midnight. Decide now.</b></div>';
-  if (state.offers.length === 0) {
-    html += '<div>No outstanding bids on your players.</div>';
-  } else {
-    html +=
-      '<table class="grid dialog-list"><thead><tr><th>PLAYER</th><th>POS</th><th class="num">OVR</th><th>CLUB</th><th class="num">FEE</th><th></th></tr></thead><tbody>';
-    for (const o of state.offers) {
-      const p = club.squad.find((x) => x.id === o.playerId);
-      if (!p) continue;
-      const buyer = teamById(state.league, o.fromClubId);
-      html += `<tr><td>${p.name} ${xiTag(p, xiIds, benchIds)}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
-        <td><button data-action="offer-accept:${o.id}">ACCEPT</button> <button data-action="offer-counter:${o.id}">COUNTER</button> <button data-action="offer-reject:${o.id}">REJECT</button></td></tr>`;
-    }
-    html += '</tbody></table>';
-  }
-  if (specials.length > 0) {
-    html +=
-      '<table class="grid dialog-list"><thead><tr><th>VETERAN</th><th>POS</th><th class="num">AGE</th><th class="num">OVR</th><th class="num">SALARY</th><th></th></tr></thead><tbody>';
-    for (const p of specials) {
-      const blacklisted = p.blacklisted === true;
-      const blacklistTip = releasedBlacklistText();
-      html += `<tr><td>${p.name}${blacklisted ? ` <span class="badge-refuses" title="${blacklistTip}">BLACKLISTED</span>` : ''}</td><td>${p.pos}</td><td class="num">${p.age}</td><td class="num">${p.ovr}</td><td class="num">${money(transferSalary(p))}/wk</td>
-        <td><button data-action="sign:${p.id}" ${blacklisted ? `disabled title="${blacklistTip}"` : ''}>SIGN</button></td></tr>`;
-    }
-    html += '</tbody></table>';
-  }
-  return html;
 }
 
 function esc(s: string): string {
@@ -2275,7 +2246,7 @@ function handleAction(action: string): void {
     case 'doctor': {
       const text = sendToDoctor(state, arg);
       persist();
-      ui.dialog = okDialog('SPECIALIST DOCTOR', 'info', esc(text));
+      ui.dialog = okDialog('EXPRESS TREATMENT', 'info', esc(text));
       render();
       return;
     }
@@ -2387,6 +2358,13 @@ function handleAction(action: string): void {
     case 'deadline-close':
       ui.dialog = null;
       ui.deadlineSeen = true;
+      nextDialog();
+      render();
+      return;
+    case 'deadline-transfers':
+      ui.dialog = null;
+      ui.deadlineSeen = true;
+      ui.tab = 'transfers';
       nextDialog();
       render();
       return;
