@@ -1,7 +1,7 @@
 import { RNG } from './rng';
 import type { AttrKey, Attrs, FansMood, FormArrow, Formation, Mentality, Player, Pos, PosLine, Team, Tier, Traits } from './types';
 
-export const POS_ORDER: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW'];
+export const POS_ORDER: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'CAM', 'RM', 'LW', 'ST', 'RW'];
 
 /** Which line a specific role belongs to. */
 export const POS_LINE: Record<Pos, PosLine> = {
@@ -11,6 +11,7 @@ export const POS_LINE: Record<Pos, PosLine> = {
   RB: 'DEF',
   LM: 'MID',
   CM: 'MID',
+  CAM: 'MID',
   RM: 'MID',
   LW: 'ATT',
   ST: 'ATT',
@@ -52,10 +53,21 @@ const ROLE_BIAS: Partial<Record<Pos, Partial<Attrs>>> = {
   LM: { pace: 4, passing: 2 },
   RM: { pace: 4, passing: 2 },
   CM: { passing: 4, defending: 2 },
+  // Classic #10: the creator. High passing/vision, moderate shooting and pace, little defending.
+  CAM: { passing: 5, shooting: 2, defending: -6, pace: -1 },
   LW: { pace: 5, shooting: 2 },
   RW: { pace: 5, shooting: 2 },
   ST: { shooting: 6, defending: -3 },
 };
+
+/** Role-specific OVR weights that override the line weights (CAM is the only such role). */
+const POS_WEIGHTS: Partial<Record<Pos, Attrs>> = {
+  CAM: { pace: 0.12, shooting: 0.16, passing: 0.34, defending: 0.04, stamina: 0.24, penalties: 0.1, reflexes: 0, handling: 0, positioning: 0 },
+};
+
+function attrWeights(pos: Pos): Attrs {
+  return POS_WEIGHTS[pos] ?? ATTR_WEIGHTS[lineOf(pos)];
+}
 
 interface NameRegion {
   first: string[];
@@ -197,7 +209,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 export function calcOvr(pos: Pos, attrs: Attrs): number {
-  const w = ATTR_WEIGHTS[lineOf(pos)];
+  const w = attrWeights(pos);
   let sum = 0;
   for (const k of ATTR_KEYS) sum += attrs[k] * w[k];
   return Math.round(clamp(sum, 30, 99));
@@ -214,7 +226,7 @@ function buildAttrs(pos: Pos, ovr: number, rng: RNG): Attrs {
 /** Builds a consistent attribute set whose weighted average equals the target OVR. */
 export function attrsFromOvr(pos: Pos, ovr: number, rng: RNG): Attrs {
   const a = buildAttrs(pos, ovr, rng);
-  const weights = ATTR_WEIGHTS[lineOf(pos)];
+  const weights = attrWeights(pos);
   const weightedKeys = ATTR_KEYS.filter((k) => weights[k] > 0);
   for (let i = 0; i < 4; i++) {
     const diff = ovr - calcOvr(pos, a);
@@ -237,7 +249,7 @@ export function rebalanceAttrsForPosition(pos: Pos, attrs: Attrs, targetOvr: num
     const profile = clamp(targetOvr + bias[k] + (extra[k] ?? 0), 20, 99);
     out[k] = clamp(Math.round(attrs[k] * 0.4 + profile * 0.6), 20, 99);
   }
-  const weights = ATTR_WEIGHTS[lineOf(pos)];
+  const weights = attrWeights(pos);
   const weightedKeys = ATTR_KEYS.filter((k) => weights[k] > 0);
   for (let i = 0; i < 6; i++) {
     const diff = targetOvr - calcOvr(pos, out);
@@ -308,15 +320,16 @@ export function makePlayer(rng: RNG, id: string, pos: Pos, ovr: number, usedName
   };
 }
 
-/** 23-man squad: three keepers, eight defenders, eight midfielders, four forwards. */
+/** 23-man squad: three keepers, eight defenders, eight midfielders (including two #10s), four forwards. */
 const SQUAD_PLAN: Record<Pos, number[]> = {
   GK: [0, -9, -14],
   LB: [0, -5],
   CB: [2, 0, -3, -7],
   RB: [0, -6],
   LM: [0, -5],
-  CM: [2, 0, -2, -5],
-  RM: [0, -5],
+  CM: [2, 0, -2],
+  CAM: [1, -4],
+  RM: [0],
   LW: [1],
   ST: [4, -2],
   RW: [-1],
@@ -388,12 +401,17 @@ function flagListings(squad: Player[], rng: RNG): void {
   }
 }
 
-function pickTactics(rng: RNG, tier: Tier): { formation: Formation; mentality: Mentality } {
+function pickTactics(rng: RNG, tier: Tier, squad: Player[]): { formation: Formation; mentality: Mentality } {
+  // AI clubs only roll the classic 4-3-1-2 when they have a #10 good enough to start it.
+  const avg = squad.reduce((sum, p) => sum + p.ovr, 0) / Math.max(1, squad.length);
+  const hasCam = squad.some((p) => p.pos === 'CAM' && p.ovr >= avg - 2);
   if (tier === 'CONTENDER') {
-    return { formation: rng.pick<Formation>(['4-3-3', '4-4-2']), mentality: rng.pick<Mentality>(['ATTACK', 'ATTACK', 'BALANCED']) };
+    const pool: Formation[] = hasCam ? ['4-3-3', '4-4-2', '4-3-1-2'] : ['4-3-3', '4-4-2'];
+    return { formation: rng.pick<Formation>(pool), mentality: rng.pick<Mentality>(['ATTACK', 'ATTACK', 'BALANCED']) };
   }
   if (tier === 'MID') {
-    return { formation: rng.pick<Formation>(['4-4-2', '4-5-1', '4-3-3']), mentality: rng.pick<Mentality>(['BALANCED', 'BALANCED', 'ATTACK']) };
+    const pool: Formation[] = hasCam ? ['4-4-2', '4-5-1', '4-3-3', '4-3-1-2'] : ['4-4-2', '4-5-1', '4-3-3'];
+    return { formation: rng.pick<Formation>(pool), mentality: rng.pick<Mentality>(['BALANCED', 'BALANCED', 'ATTACK']) };
   }
   return { formation: rng.pick<Formation>(['4-4-2', '4-5-1', '5-3-2']), mentality: rng.pick<Mentality>(['DEFEND', 'BALANCED']) };
 }
@@ -407,7 +425,7 @@ export function generateTeams(rng: RNG): Team[] {
     const s = seeds[i];
     const squad = buildSquad(rng, i, s, usedNames);
     flagListings(squad, rng);
-    const tactics = pickTactics(rng, s.tier);
+    const tactics = pickTactics(rng, s.tier, squad);
     const budget = s.tier === 'CONTENDER' ? rng.int(8000, 15000) : s.tier === 'MID' ? rng.int(3500, 6500) : rng.int(1200, 2600);
     teams.push({
       id: `t${i}`,
@@ -489,7 +507,7 @@ export function ensureAcademyCoverForBans(team: Team): AcademyCallUp[] {
 
 export function generateFreeAgents(rng: RNG, usedNames?: Set<string>): Player[] {
   const out: Player[] = [];
-  const pool: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW', 'CB', 'CM', 'ST', 'LB', 'RM'];
+  const pool: Pos[] = ['GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'CAM', 'RM', 'LW', 'ST', 'RW', 'CB', 'CM', 'CAM', 'ST', 'LB', 'RM'];
   for (let i = 0; i < 12; i++) {
     const pos = rng.pick<Pos>(pool);
     const field = rng.chance(0.55);
@@ -597,7 +615,7 @@ const ACADEMY_LINE_PLAN: PosLine[] = ['GK', 'DEF', 'MID', 'ATT', 'GK', 'DEF', 'M
 const ACADEMY_LINE_POSITIONS: Record<PosLine, Pos[]> = {
   GK: ['GK'],
   DEF: ['LB', 'CB', 'RB'],
-  MID: ['LM', 'CM', 'RM'],
+  MID: ['LM', 'CM', 'CAM', 'RM'],
   ATT: ['LW', 'ST', 'RW'],
 };
 

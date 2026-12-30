@@ -3,7 +3,7 @@ import { formatDate, dateForMatchday, dateNum, DEADLINE_DATE, WINDOW_CLOSE_NUM, 
 import { createTable, fixturesForMatchday, money, positionOf, recordFixture, remainingFixtures, rowOf, safetyMargin, sortTable, teamById } from './league';
 import { generateFixtures } from './league';
 import { ACADEMY_POOL_SIZE, academySigningFee, academyWage, calcOvr, calcValue, calcWage, generateAcademyPool, generateFreeAgents, generateTeams, refreshArrow, POS_ORDER, YOUTH_ID_PREFIX } from './generator';
-import { autoStartingXI, createLiveMatch, matchdayProblems, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd } from './matchSim';
+import { autoStartingXI, createLiveMatch, FORMATIONS, matchdayProblems, medicalReportEntry, refillBench, resolveXI, simMinute, simToEnd } from './matchSim';
 import { rollDrama, rollFaSanctionPlan } from './drama';
 import {
   EMERGENCY_ACADEMY_WAIVERS,
@@ -1337,6 +1337,15 @@ function normaliseNationalities(state: SaveState): void {
   }
 }
 
+/** V10 saves predate 4-3-1-2: unknown formations fall back to 4-4-2 rather than crashing the load. */
+function normaliseFormation(state: SaveState): void {
+  const known = new Set<string>(FORMATIONS);
+  if (!known.has(state.formation)) state.formation = '4-4-2';
+  for (const team of state.league.teams) {
+    if (!known.has(team.formation)) team.formation = '4-4-2';
+  }
+}
+
 export function loadGame(): SaveState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -1366,6 +1375,7 @@ export function loadGame(): SaveState | null {
     normaliseExtraTrainingPoints(parsed);
     normaliseAcademyPool(parsed);
     normaliseRetraining(parsed);
+    normaliseFormation(parsed);
     normaliseNationalities(parsed);
     normalisePendingDrama(parsed);
     normaliseBench(parsed);

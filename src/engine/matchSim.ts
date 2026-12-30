@@ -2,7 +2,7 @@ import { RNG } from './rng';
 import { arrowFor, lineOf } from './generator';
 import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, PostMatchInjury, Team } from './types';
 
-export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-5-1', '5-3-2'];
+export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-3-1-2', '4-5-1', '5-3-2'];
 export const MENTALITIES: Mentality[] = ['DEFEND', 'BALANCED', 'ATTACK'];
 
 /** Severity band for a layoff length, shared by every MEDICAL REPORT source. */
@@ -49,6 +49,19 @@ export const FORMATION_LAYOUT: Record<Formation, Slot[]> = {
     { pos: 'ST', x: 50, y: 18 },
     { pos: 'RW', x: 85, y: 24 },
   ],
+  '4-3-1-2': [
+    { pos: 'GK', x: 50, y: 92 },
+    { pos: 'LB', x: 15, y: 74 },
+    { pos: 'CB', x: 38, y: 78 },
+    { pos: 'CB', x: 62, y: 78 },
+    { pos: 'RB', x: 85, y: 74 },
+    { pos: 'CM', x: 28, y: 56 },
+    { pos: 'CM', x: 50, y: 60 },
+    { pos: 'CM', x: 72, y: 56 },
+    { pos: 'CAM', x: 50, y: 38 },
+    { pos: 'ST', x: 38, y: 18 },
+    { pos: 'ST', x: 62, y: 18 },
+  ],
   '4-5-1': [
     { pos: 'GK', x: 50, y: 92 },
     { pos: 'LB', x: 15, y: 74 },
@@ -84,6 +97,7 @@ export function formationSlots(formation: Formation): Slot[] {
 export const FORMATION_BLURB: Record<Formation, string> = {
   '4-4-2': 'Balanced. Two up top, nothing fancy.',
   '4-3-3': 'Attacking wide. Counters weak full-backs.',
+  '4-3-1-2': 'Classic #10. Three in midfield, a creator behind two strikers.',
   '4-5-1': 'Crowds midfield. Strong defensively.',
   '5-3-2': 'Compact block. Ideal for nicking a draw away.',
 };
@@ -105,10 +119,11 @@ const ADJACENT: Record<Pos, Pos[]> = {
   CB: ['LB', 'RB'],
   RB: ['CB', 'RM'],
   LM: ['LW', 'CM', 'LB'],
-  CM: ['LM', 'RM'],
+  CM: ['LM', 'RM', 'CAM'],
+  CAM: ['CM', 'ST'],
   RM: ['RW', 'CM', 'RB'],
   LW: ['LM', 'ST'],
-  ST: ['LW', 'RW'],
+  ST: ['LW', 'RW', 'CAM'],
   RW: ['RM', 'ST'],
 };
 
@@ -140,6 +155,7 @@ const MENTALITY_MOD: Record<Mentality, { atk: number; def: number }> = {
 const BASE_STYLE: Record<Formation, { atk: number; mid: number; def: number }> = {
   '4-4-2': { atk: 0, mid: 0, def: 0 },
   '4-3-3': { atk: 0.07, mid: -0.02, def: -0.05 },
+  '4-3-1-2': { atk: 0.05, mid: 0.02, def: -0.04 },
   '4-5-1': { atk: -0.06, mid: 0.08, def: 0.03 },
   '5-3-2': { atk: -0.03, mid: -0.04, def: 0.08 },
 };
@@ -157,6 +173,14 @@ const COUNTER: Record<string, Partial<{ atk: number; mid: number; def: number }>
   '4-5-1>4-3-3': { mid: 0.05 },
   '5-3-2>4-5-1': { def: 0.03 },
   '4-5-1>5-3-2': { mid: 0.04 },
+  '4-3-1-2>4-4-2': { mid: 0.04 },
+  '4-4-2>4-3-1-2': { def: 0.03 },
+  '4-3-1-2>4-5-1': { atk: 0.03 },
+  '4-5-1>4-3-1-2': { mid: 0.04 },
+  '4-3-1-2>5-3-2': { atk: 0.04 },
+  '5-3-2>4-3-1-2': { def: 0.03 },
+  '4-3-1-2>4-3-3': { mid: 0.03 },
+  '4-3-3>4-3-1-2': { def: 0.02 },
 };
 
 export function formationMods(my: Formation, opp: Formation): { atk: number; mid: number; def: number } {
@@ -552,13 +576,16 @@ export function sideStrength(side: LiveSide, oppFormation: Formation): Strength 
   const defLine = defs.length > 0 ? defs : mids.length > 0 ? mids : atts.length > 0 ? atts : fallback;
   const midLine = mids.length > 0 ? mids : defs.length > 0 ? defs : atts.length > 0 ? atts : fallback;
   const attLine = atts.length > 0 ? atts : mids.length > 0 ? mids : defs.length > 0 ? defs : fallback;
+  // Classic #10: the CAM counts in midfield control (MID line) and carries extra weight in attack.
+  const cams = side.onPitch.filter((p) => roleOf(p) === 'CAM');
+  const camLine = cams.length > 0 ? cams : midLine;
   const gkOvr = gk ? ovrOf(gk) : 55;
   const style = formationMods(side.formation, oppFormation);
   const ment = MENTALITY_MOD[side.mentality];
   return {
     def: (avg(defLine) * 0.78 + avg(midLine) * 0.17 + gkOvr * 0.05) * (1 + style.def) * ment.def,
     mid: avg(midLine) * (1 + style.mid),
-    atk: (avg(attLine) * 0.7 + avg(midLine) * 0.3) * (1 + style.atk) * ment.atk,
+    atk: (avg(attLine) * 0.7 + avg(midLine) * 0.22 + avg(camLine) * 0.08) * (1 + style.atk) * ment.atk,
   };
 }
 
@@ -749,8 +776,10 @@ export function simMinute(live: LiveMatch): void {
 /** Weighted pick: attackers shoot most, keepers almost never. Roles are the slots they were picked for. */
 function pickAttacker(onPitch: Player[], roles: Record<string, Pos>, rng: RNG): Player | null {
   if (onPitch.length === 0) return null;
-  const line = (p: Player) => lineOf(roles[p.id] ?? p.pos);
-  const weight = (p: Player): number => (line(p) === 'ATT' ? 6 : line(p) === 'MID' ? 2.4 : line(p) === 'DEF' ? 0.5 : 0.02);
+  const role = (p: Player) => roles[p.id] ?? p.pos;
+  const line = (p: Player) => lineOf(role(p));
+  const weight = (p: Player): number =>
+    role(p) === 'CAM' ? 4 : line(p) === 'ATT' ? 6 : line(p) === 'MID' ? 2.4 : line(p) === 'DEF' ? 0.5 : 0.02;
   let total = 0;
   for (const p of onPitch) total += weight(p);
   let roll = rng.next() * total;
@@ -764,8 +793,10 @@ function pickAttacker(onPitch: Player[], roles: Record<string, Pos>, rng: RNG): 
 function pickAssist(onPitch: Player[], roles: Record<string, Pos>, scorer: Player, rng: RNG): Player | null {
   const pool = onPitch.filter((p) => p.id !== scorer.id);
   if (pool.length === 0) return null;
-  const line = (p: Player) => lineOf(roles[p.id] ?? p.pos);
-  const weight = (p: Player): number => (line(p) === 'MID' ? 3 : line(p) === 'ATT' ? 2 : line(p) === 'DEF' ? 1 : 0.1);
+  const role = (p: Player) => roles[p.id] ?? p.pos;
+  const line = (p: Player) => lineOf(role(p));
+  const weight = (p: Player): number =>
+    role(p) === 'CAM' ? 4 : line(p) === 'MID' ? 3 : line(p) === 'ATT' ? 2 : line(p) === 'DEF' ? 1 : 0.1;
   let total = 0;
   for (const p of pool) total += weight(p);
   let roll = rng.next() * total;

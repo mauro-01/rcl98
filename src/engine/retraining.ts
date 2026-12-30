@@ -9,7 +9,7 @@ export const RETRAIN_COST = 200;
 export const RETRAIN_WEEKS = 2;
 
 /**
- * Strict retraining adjacency map over the engine's real position union (no CAM exists).
+ * Strict retraining adjacency map over the engine's real position union (CAM included).
  * Goalkeepers cannot be retrained; every other move is a neighbouring role only.
  */
 export const ALLOWED_RETRAINS: Record<Pos, Pos[]> = {
@@ -17,12 +17,13 @@ export const ALLOWED_RETRAINS: Record<Pos, Pos[]> = {
   CB: ['LB', 'RB', 'CM'],
   LB: ['CB', 'LM'],
   RB: ['CB', 'RM'],
-  CM: ['CB', 'LM', 'RM'],
+  CM: ['CB', 'CAM'],
+  CAM: ['CM', 'ST'],
   LM: ['LB', 'LW'],
   RM: ['RB', 'RW'],
   LW: ['LM', 'ST'],
   RW: ['RM', 'ST'],
-  ST: ['LW', 'RW'],
+  ST: ['LW', 'RW', 'CAM'],
 };
 
 export interface RetrainTarget {

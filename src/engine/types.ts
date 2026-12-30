@@ -1,11 +1,11 @@
 import type { RNG } from './rng';
 
-export type Pos = 'GK' | 'LB' | 'CB' | 'RB' | 'LM' | 'CM' | 'RM' | 'LW' | 'ST' | 'RW';
+export type Pos = 'GK' | 'LB' | 'CB' | 'RB' | 'LM' | 'CM' | 'CAM' | 'RM' | 'LW' | 'ST' | 'RW';
 /** Coarse line a specific position belongs to. */
 export type PosLine = 'GK' | 'DEF' | 'MID' | 'ATT';
 export type FormArrow = '↑' | '↗' | '→' | '↘' | '↓';
 export type Mentality = 'DEFEND' | 'BALANCED' | 'ATTACK';
-export type Formation = '4-4-2' | '4-3-3' | '4-5-1' | '5-3-2';
+export type Formation = '4-4-2' | '4-3-3' | '4-3-1-2' | '4-5-1' | '5-3-2';
 export type FansMood = 'CALM' | 'RESTLESS' | 'TENSE' | 'HOSTILE' | 'BOILING';
 export type Tier = 'CONTENDER' | 'MID' | 'SCRAPPER';
 export type AttrKey =

@@ -1485,7 +1485,7 @@ function transfersHtml(): string {
       : `<table class="grid rumour-table latest-transfers"><thead><tr><th>PLAYER</th><th>MOVE</th><th class="num">FEE</th></tr></thead><tbody>${transferLogRows}</tbody></table>`;
 
   const sortArrow = (key: TargetSort): string => (ui.filter.sort === key ? (ui.filter.dir === 'asc' ? ' ▲' : ' ▼') : '');
-  const roleOptions: (Pos | 'ALL')[] = ['ALL', 'GK', 'LB', 'CB', 'RB', 'LM', 'CM', 'RM', 'LW', 'ST', 'RW'];
+  const roleOptions: (Pos | 'ALL')[] = ['ALL', ...POS_ORDER];
 
   return `<div class="row">
     <div class="col" style="flex:2;min-width:520px">
