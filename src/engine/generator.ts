@@ -224,6 +224,29 @@ export function attrsFromOvr(pos: Pos, ovr: number, rng: RNG): Attrs {
   return a;
 }
 
+/**
+ * Retraining rebalance: blends a player's attributes toward the natural profile of `pos`
+ * (line bias + role bias) and then calibrates the position's weighted attributes so the
+ * resulting OVR lands on `targetOvr` (clamped attributes may leave it within ±1).
+ */
+export function rebalanceAttrsForPosition(pos: Pos, attrs: Attrs, targetOvr: number): Attrs {
+  const bias = ATTR_BIAS[lineOf(pos)];
+  const extra = ROLE_BIAS[pos] ?? {};
+  const out = {} as Attrs;
+  for (const k of ATTR_KEYS) {
+    const profile = clamp(targetOvr + bias[k] + (extra[k] ?? 0), 20, 99);
+    out[k] = clamp(Math.round(attrs[k] * 0.4 + profile * 0.6), 20, 99);
+  }
+  const weights = ATTR_WEIGHTS[lineOf(pos)];
+  const weightedKeys = ATTR_KEYS.filter((k) => weights[k] > 0);
+  for (let i = 0; i < 6; i++) {
+    const diff = targetOvr - calcOvr(pos, out);
+    if (diff === 0) break;
+    for (const k of weightedKeys) out[k] = clamp(out[k] + diff, 20, 99);
+  }
+  return out;
+}
+
 export function calcValue(ovr: number, age: number): number {
   const ageFactor = age <= 22 ? 1.5 : age <= 26 ? 1.3 : age <= 29 ? 1.05 : age <= 32 ? 0.7 : 0.35;
   const base = Math.pow(Math.max(1, ovr - 40), 2.05) * 0.9 * ageFactor;

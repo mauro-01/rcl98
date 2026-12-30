@@ -111,6 +111,7 @@ import {
   teamTrainingCap,
   trainingKeysFor,
 } from '../engine/training';
+import { RETRAIN_COST, retrainTargets, startRetraining } from '../engine/retraining';
 import { POS_ORDER, academySigningFee, academyWage, calcOvr, presidentBriefing } from '../engine/generator';
 import { RNG, mixSeed } from '../engine/rng';
 import { autoResolvePendingTrainingInjury, currentDrama, resolveDrama } from '../engine/drama';
@@ -215,6 +216,8 @@ interface Ui {
   physioSel: string;
   /** Player picked in the staged attribute-training bench (id or null). */
   attrPlayerId: string | null;
+  /** Player picked in the position-retraining panel (id or empty). */
+  retrainSel: string;
   /** Staged attribute purchases awaiting APPLY (never written to the save until committed). */
   attrStaged: Partial<Record<AttrKey, number>>;
   /** Staged extra team training points awaiting CONFIRM (UI only until committed). */
@@ -258,6 +261,7 @@ function freshUi(): Ui {
     squadFullAlertClosed: '',
     physioSel: '',
     attrPlayerId: null,
+    retrainSel: '',
     attrStaged: {},
     tpStaged: 0,
     pendingMedical: [],
@@ -1758,6 +1762,61 @@ function trainingHtml(): string {
     : '';
   const attrApplyDisabled = !attrPlayer || stagedPoints === 0 || !attrAfford;
 
+  // Position retraining: allowed neighbouring roles, cost/duration per target, active jobs.
+  // Players with an active retraining are excluded from the dropdown until the job finishes.
+  const retrainEligible = placementBuckets.flatMap(({ players }) => players.filter((p) => !p.retraining));
+  const retrainEligibleIds = new Set(retrainEligible.map((p) => p.id));
+  // Default to the placeholder option (value "") — never auto-select a player.
+  const retrainPick = retrainEligible.find((p) => p.id === ui.retrainSel) ?? null;
+  const retrainAfford = state.budget >= RETRAIN_COST;
+  const retrainOptFor = (p: Player): string =>
+    `<option value="${p.id}" ${retrainPick?.id === p.id ? 'selected' : ''}>${p.pos} ${p.name} (OVR ${p.ovr})</option>`;
+  const retrainPlayerOpts = retrainEligible.length > 0
+    ? `<option value="" ${retrainPick ? '' : 'selected'}>— pick a player —</option>` +
+      placementOptions(retrainOptFor, retrainEligibleIds)
+    : '<option value="" selected>— everyone is retraining —</option>';
+  const retrainActiveRows = club.squad
+    .filter((p) => p.retraining)
+    .map((p) => {
+      const job = p.retraining!;
+      return `<div class="retrain-active mono">${p.name}: ${p.pos} -&gt; ${job.targetPosition} (${
+        job.weeksRemaining
+      } wk${job.weeksRemaining === 1 ? '' : 's'} left)</div>`;
+    })
+    .join('');
+  let retrainTargetsHtml = '';
+  if (retrainPick) {
+    const targets = retrainTargets(retrainPick);
+    retrainTargetsHtml =
+      targets.length === 0
+        ? `<span class="muted small retrain-note">GOALKEEPERS cannot be retrained to any outfield position.</span>`
+        : `<div class="retrain-targets">${targets
+            .map((t) => {
+              const duration = t.durationWeeks === 0 ? 'Instant' : `${t.durationWeeks} wks`;
+              const label = `${t.pos} · ${money(t.cost)} · ${duration}`;
+              const tip = !retrainAfford
+                ? `Costs ${money(t.cost)} — team budget too low`
+                : t.durationWeeks === 0
+                  ? `Roll ${retrainPick.name} back to ${t.pos} instantly for ${money(t.cost)}`
+                  : `Retrain ${retrainPick.name} from ${retrainPick.pos} to ${t.pos} (${t.durationWeeks} weeks) for ${money(t.cost)}`;
+              return `<button class="mini" data-action="retrain-do:${t.pos}" ${
+                retrainAfford ? '' : 'disabled'
+              } title="${tip}">${label}</button>`;
+            })
+            .join('')}</div>${
+            retrainAfford ? '' : `<div class="attr-warn">TEAM BUDGET TOO LOW — RETRAINING COSTS ${money(RETRAIN_COST)}</div>`
+          }`;
+  }
+  const retrainHtml = `<div class="panel retrain-panel">
+      <h2>POSITION RETRAINING</h2>
+      <div class="muted small" style="margin-bottom:4px">Retrain a player into a neighbouring role for ${money(RETRAIN_COST)}: new positions take 2 weeks, previously learned positions are instant. OVR is preserved.</div>
+      <div class="row retrain-pick-row">
+        <label>PLAYER <select data-change="retrain-pick" ${retrainEligible.length > 0 ? '' : 'disabled'}>${retrainPlayerOpts}</select></label>
+        ${retrainTargetsHtml}
+      </div>
+      ${retrainActiveRows ? `<div class="retrain-active-list"><b>ACTIVE RETRAINING</b>${retrainActiveRows}</div>` : ''}
+    </div>`;
+
   // Squad progress / OVR delta tracker: baseline OVR vs current OVR.
   const progressList = sorted
     .slice()
@@ -1836,6 +1895,7 @@ function trainingHtml(): string {
         <div class="muted small">At 100% every fit player in the category gains +2; leftover progress pays out proportionally every week so no point is wasted.</div>
         ${individualRows}
       </div>
+      ${retrainHtml}
       <div class="panel attr-panel">
         <h2>ATTRIBUTE TRAINING (STAGED)</h2>
         <div class="muted small" style="margin-bottom:6px">Buy permanent attribute points for a specific player.</div>
@@ -2257,6 +2317,10 @@ function handleChange(rawKey: string, value: string): void {
       ui.attrStaged = {};
       render();
       return;
+    case 'retrain-pick':
+      ui.retrainSel = value;
+      render();
+      return;
     default:
       return;
   }
@@ -2475,6 +2539,16 @@ function handleAction(action: string): void {
       persist();
       ui.attrStaged = {};
       ui.dialog = okDialog('ATTRIBUTE TRAINING', text.startsWith('ATTRIBUTE TRAINING:') ? 'info' : 'warn', esc(text));
+      render();
+      return;
+    }
+    case 'retrain-do': {
+      if (!ui.retrainSel) return;
+      const text = startRetraining(state, ui.retrainSel, arg as Pos);
+      // A started retraining removes the player from the dropdown: reset to the placeholder option.
+      if (text.startsWith('RETRAINING:')) ui.retrainSel = '';
+      persist();
+      ui.dialog = okDialog('POSITION RETRAINING', text.startsWith('RETRAINING:') ? 'info' : 'warn', esc(text));
       render();
       return;
     }

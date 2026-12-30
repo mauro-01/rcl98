@@ -19,6 +19,7 @@ import {
   triggerDeadlineDay,
 } from './transfers';
 import { ATTR_LABELS, MAX_INDIVIDUAL_PROGRAMS, TEAM_FOCUSES, applyWeeklyTraining, emptyTraining, trainingKeysFor } from './training';
+import { RETRAIN_WEEKS, advanceRetraining } from './retraining';
 import type {
   AttrKey,
   FansMood,
@@ -28,6 +29,7 @@ import type {
   MatchdaySession,
   MoneyLedger,
   Player,
+  Pos,
   PostMatchInjury,
   ResultKind,
   SaveState,
@@ -821,6 +823,10 @@ function concludeMatchday(state: SaveState, pf: Fixture, playedIds: ReadonlySet<
   for (const line of applyWeeklyTraining(state, rng)) {
     state.log.unshift({ date: formatDate(state.date), text: line });
   }
+  // Weekly position retraining tick: jobs started on the Training Ground finish here.
+  for (const line of advanceRetraining(state)) {
+    state.log.unshift({ date: formatDate(state.date), text: line });
+  }
   const trainingInjured = club.squad.filter((p) => !fitBefore.get(p.id) && p.injuredWeeks > 0).map((p) => p.id);
   recoverSquads(state.league.teams, rng, playedIds);
 
@@ -1217,6 +1223,44 @@ function normaliseExtraTrainingPoints(state: SaveState): void {
 }
 
 /**
+ * Older v10 saves predate position retraining: default `learnedPositions` to the player's
+ * current role, drop malformed entries, and discard invalid or expired `retraining` jobs.
+ */
+function normaliseRetraining(state: SaveState): void {
+  const known = new Set<string>(POS_ORDER);
+  const squads = state.league.teams
+    .map((t) => t.squad)
+    .concat([state.freeAgents], Array.isArray(state.academy) ? [state.academy] : []);
+  for (const squad of squads) {
+    if (!Array.isArray(squad)) continue;
+    for (const p of squad) {
+      if (!p) continue;
+      const learned = Array.isArray(p.learnedPositions)
+        ? p.learnedPositions.filter((pos): pos is Pos => typeof pos === 'string' && known.has(pos))
+        : [];
+      p.learnedPositions = [...new Set<Pos>([p.pos, ...learned])];
+      const job = p.retraining as { targetPosition?: unknown; weeksRemaining?: unknown } | undefined;
+      if (
+        job &&
+        typeof job === 'object' &&
+        typeof job.targetPosition === 'string' &&
+        known.has(job.targetPosition) &&
+        typeof job.weeksRemaining === 'number' &&
+        Number.isFinite(job.weeksRemaining) &&
+        job.weeksRemaining > 0
+      ) {
+        p.retraining = {
+          targetPosition: job.targetPosition as Pos,
+          weeksRemaining: Math.max(1, Math.min(RETRAIN_WEEKS, Math.trunc(job.weeksRemaining))),
+        };
+      } else {
+        delete p.retraining;
+      }
+    }
+  }
+}
+
+/**
  * Older v10 saves predate the season academy pool: keep a current-season 10-prospect pool as-is and
  * roll when the season has none yet, so reloads can never re-roll a wonderkid. Legacy 5-prospect or
  * nationality-less pools are upgraded to the current 10-prospect pool.
@@ -1321,6 +1365,7 @@ export function loadGame(): SaveState | null {
     normaliseTraining(parsed);
     normaliseExtraTrainingPoints(parsed);
     normaliseAcademyPool(parsed);
+    normaliseRetraining(parsed);
     normaliseNationalities(parsed);
     normalisePendingDrama(parsed);
     normaliseBench(parsed);

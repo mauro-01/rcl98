@@ -98,6 +98,10 @@ export interface Player {
   newSigningMatches?: number;
   /** Released by the manager's club: blacklisted and barred from re-signing as a free agent. */
   blacklisted?: boolean;
+  /** Active position retraining job; absent when the player is not converting. */
+  retraining?: { targetPosition: Pos; weeksRemaining: number };
+  /** Every primary position this player has previously mastered (instant rollback targets). */
+  learnedPositions?: Pos[];
   /** Academy prospects only: nationality, rendered exclusively in the ACADEMY — YOUTH PROSPECTS table. */
   nationality?: string;
 }
