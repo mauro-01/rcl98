@@ -35,7 +35,7 @@ export interface TargetRow {
   salary: number;
   /** Selling club has blacklisted the manager for the rest of the season. */
   blocked: boolean;
-  /** Player flatly refuses to drop into a relegation battle — never worth a bid. */
+  /** Player already flatly refused a relegation-battle move (revealed only after a rejected bid). */
   refuses: boolean;
   /** Player already moved this transfer window — locked, won't move again. */
   locked: boolean;
@@ -161,6 +161,18 @@ export function refusesToJoin(state: SaveState, club: Team | null, player: Playe
   return club.tier === 'CONTENDER' && player.traits.ambition > 60;
 }
 
+/** True once this player has publicly refused the manager (kept private until a bid is rejected). */
+export function hasRefused(state: SaveState, playerId: string): boolean {
+  const list = state.refusedPlayers;
+  return Array.isArray(list) && list.includes(playerId);
+}
+
+/** Records a revealed refusal so the REFUSES marker sticks for the rest of the save. */
+function markRefusal(state: SaveState, playerId: string): void {
+  if (!Array.isArray(state.refusedPlayers)) state.refusedPlayers = [];
+  if (!state.refusedPlayers.includes(playerId)) state.refusedPlayers.push(playerId);
+}
+
 export function avgOvr(squad: Player[]): number {
   if (squad.length === 0) return 55;
   return squad.reduce((s, p) => s + p.ovr, 0) / squad.length;
@@ -196,7 +208,6 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
     }
   }
   if (filter.mode !== 'FREE') {
-    const revealRefusals = windowOpen(state);
     for (const t of state.league.teams) {
       const mine = t.id === state.clubId;
       const blocked = isBlocked(state, t.id);
@@ -211,7 +222,8 @@ export function listTargets(state: SaveState, filter: TransferFilter): TargetRow
           counter: mine ? null : state.counterOffers[p.id] ?? null,
           salary: transferSalary(p),
           blocked: !mine && blocked,
-          refuses: !mine && revealRefusals && refusesToJoin(state, t, p),
+          // Refusals stay private: only revealed once a bid has actually been rejected.
+          refuses: !mine && hasRefused(state, p.id),
           locked: movedThisWindow(state, p.id),
           suspended: p.suspendedUntilSeasonEnd,
           mine,
@@ -274,7 +286,7 @@ export function targetInfo(state: SaveState, playerId: string): TargetRow | null
       counter: state.counterOffers[player.id] ?? null,
       salary: transferSalary(player),
       blocked: isBlocked(state, club.id),
-      refuses: windowOpen(state) && refusesToJoin(state, club, player),
+      refuses: hasRefused(state, player.id),
       locked: movedThisWindow(state, player.id),
       suspended: player.suspendedUntilSeasonEnd,
       mine: false,
@@ -454,6 +466,20 @@ function playerTermsOrAccept(
   return { status: 'ACCEPTED', text: `${lead} ${done.text}` };
 }
 
+/**
+ * Selling club has accepted the fee: the player may still flatly refuse to drop into a relegation
+ * battle. Only here (never in the transfer lists) is the refusal revealed and remembered.
+ */
+function afterClubAcceptance(state: SaveState, player: Player, club: Team, fee: number, salary: number): BidOutcome {
+  if (refusesToJoin(state, club, player)) {
+    markRefusal(state, player.id);
+    const text = `${player.name} refuses to drop into a relegation battle. He will not discuss terms.`;
+    log(state, text);
+    return { status: 'REJECTED', text };
+  }
+  return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
+}
+
 /** Accepts the player's personal terms after the club agreed a fee. Deducts fee + salary. */
 export function completeTerms(state: SaveState, playerId: string, feeInput: number, salaryInput: number): BidOutcome {
   const fee = Math.round(feeInput);
@@ -589,13 +615,7 @@ export function bidForPlayer(state: SaveState, playerId: string): BidOutcome {
     return { status: 'REJECTED', text: `${player.name} joined a new club this window and won't move again.` };
   }
   if (rivalContactRoll(state, club)) return blacklistForContact(state, club, player);
-  if (refusesToJoin(state, club, player)) {
-    return {
-      status: 'REJECTED',
-      text: `${player.name} refuses to drop into a relegation battle. He will not discuss terms.`,
-    };
-  }
-  return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
+  return afterClubAcceptance(state, player, club, fee, salary);
 }
 
 /**
@@ -629,7 +649,7 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
   if (rivalContactRoll(state, club)) return blacklistForContact(state, club, player);
   const pending = state.counterOffers[playerId];
   if (pending !== undefined && fee >= pending) {
-    return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
+    return afterClubAcceptance(state, player, club, fee, salary);
   }
 
   const rolled = useRng(state, (rng) => {
@@ -638,11 +658,9 @@ export function makeOffer(state: SaveState, playerId: string, feeInput: number):
     return { threshold, hardball };
   });
 
-  if (refusesToJoin(state, club, player)) {
-    return { status: 'REJECTED', text: `${player.name} refuses to drop into a relegation battle. He will not discuss terms.` };
-  }
+  // Only once the selling club would accept the fee does the player's private refusal surface.
   if (fee >= rolled.threshold) {
-    return playerTermsOrAccept(state, player, fee, salary, `${club.name} accept ${money(fee)}.`, player.listed);
+    return afterClubAcceptance(state, player, club, fee, salary);
   }
 
   const gap = fee / rolled.threshold;
@@ -769,28 +787,58 @@ function pushOffer(state: SaveState, player: Player, buyer: Team, fee: number, n
   log(state, note);
 }
 
-/** AI clubs occasionally come in for your players during the window. */
+/** Most simultaneous incoming bids the manager's inbox will hold. */
+export const MAX_OPEN_OFFERS = 3;
+
+/** A player can be bid on when fit, not season-banned and not already the subject of an open bid. */
+function offerable(state: SaveState, p: Player): boolean {
+  return p.injuredWeeks === 0 && !p.suspendedUntilSeasonEnd && !state.offers.some((o) => o.playerId === p.id);
+}
+
+/**
+ * AI clubs occasionally come in for your players during the window. Transfer-listed players attract
+ * frequent bids at around market value; unlisted squad players draw rarer poaching raids at a
+ * premium, weighted toward starters and high-OVR players so the manager can weigh cashing in.
+ */
 export function rollIncomingOffers(state: SaveState, rng: RNG): void {
   const mine = clubOf(state, state.clubId);
-  if (state.offers.length >= 3) return;
-  if (!rng.chance(0.55)) return;
-  // Only players the manager has marked TRANSFERABLE attract bids.
-  const candidates = mine.squad.filter(
-    (p) =>
-      p.transferable &&
-      p.injuredWeeks === 0 &&
-      !p.suspendedUntilSeasonEnd &&
-      !state.offers.some((o) => o.playerId === p.id),
-  );
-  if (candidates.length === 0) return;
-  const ambitious = candidates.filter((p) => p.traits.ambition >= 60);
-  const pool = ambitious.length > 0 && rng.chance(0.7) ? ambitious : candidates;
-  const player = rng.pick(pool);
+  if (state.offers.length >= MAX_OPEN_OFFERS) return;
   const buyers = state.league.teams.filter((t) => t.id !== state.clubId && t.tier !== 'SCRAPPER');
   if (buyers.length === 0) return;
-  const buyer = rng.pick(buyers);
-  const fee = Math.round((player.value * rng.range(0.8, 1.3)) / 10) * 10;
-  pushOffer(state, player, buyer, fee, `${buyer.name} have lodged a cash offer of ${money(fee)} for ${player.name}.`);
+
+  // Listed players: the headline business, bid at around market value.
+  if (rng.chance(0.55)) {
+    const listed = mine.squad.filter((p) => p.transferable && offerable(state, p));
+    if (listed.length > 0) {
+      const ambitious = listed.filter((p) => p.traits.ambition >= 60);
+      const pool = ambitious.length > 0 && rng.chance(0.7) ? ambitious : listed;
+      const player = rng.pick(pool);
+      const buyer = rng.pick(buyers);
+      const fee = Math.round((player.value * rng.range(0.8, 1.3)) / 10) * 10;
+      pushOffer(state, player, buyer, fee, `${buyer.name} have lodged a cash offer of ${money(fee)} for ${player.name}.`);
+      if (state.offers.length >= MAX_OPEN_OFFERS) return;
+    }
+  }
+
+  // Unlisted squad players: rarer raids, fee pitched above market value.
+  if (!rng.chance(0.22)) return;
+  const unlisted = mine.squad.filter((p) => !p.transferable && offerable(state, p));
+  if (unlisted.length === 0) return;
+  const starters = new Set(state.startingXI.filter((id): id is string => typeof id === 'string'));
+  const squadAvg = avgOvr(mine.squad);
+  const rated = unlisted.filter((p) => starters.has(p.id) || p.ovr >= squadAvg);
+  const player = rng.pick(rated.length > 0 ? rated : unlisted);
+  const raiders = buyers.filter((t) => t.tier === 'CONTENDER');
+  const buyer = rng.pick(raiders.length > 0 ? raiders : buyers);
+  const premium = (starters.has(player.id) ? 1.15 : 1) * (player.ovr >= 75 ? 1.1 : 1);
+  const fee = Math.round((player.value * rng.range(0.95, 1.35) * premium) / 10) * 10;
+  pushOffer(
+    state,
+    player,
+    buyer,
+    fee,
+    `${buyer.name} have made a surprise cash offer of ${money(fee)} for ${player.name} — he is not on your transfer list.`,
+  );
 }
 
 function completeSale(state: SaveState, offer: IncomingOffer, player: Player, fee: number): string {

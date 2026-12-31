@@ -8,15 +8,21 @@ import {
   analystHeadSvg,
   avatarBackdropSvg,
   boothLines,
-  camTier,
   colorHeadSvg,
+  managerCamState,
   managerCamSvg,
   mascotCamSvg,
   mascotPose,
   narratorHeadSvg,
+  pickCamLine,
+  pickManagerPose,
+  pickMascotPose,
   supporterTier,
   supportersCamSvg,
   type BoothLine,
+  type ManagerCamState,
+  type ManagerPose,
+  type MascotPose,
 } from './cams';
 
 export interface MatchUiState {
@@ -27,6 +33,110 @@ export interface MatchUiState {
   tickerFlash?: Record<number, number>;
   /** Club id -> live rank movement in the 14-20 table since the previous tick. */
   relegMoves?: Record<string, 'up' | 'down'>;
+  /** Manager Cam caption held for the current moment (deterministic, anti-repeat). */
+  managerCaption?: string;
+  /** Dino Mascot Cam caption held for the current moment (deterministic, anti-repeat). */
+  mascotCaption?: string;
+  /** Manager pose (expression + accessory) held for the current moment. */
+  managerPose?: ManagerPose;
+  /** Dino Mascot pose held for the current moment. */
+  mascotPose?: MascotPose;
+}
+
+/** Cooldown before a cam may swap again inside the same moment (match minutes / wall clock). */
+export const CAM_HOLD_MINUTES = 12;
+export const CAM_HOLD_MS = 3500;
+
+/**
+ * Held cam scene. The moment is the stable "scene" (winning by one, drawing, stoppage time, FT…);
+ * the caption and Dino pose stay put across normal ticks and only re-roll when the moment changes,
+ * a major event fires, or the cooldown expires.
+ */
+export interface CamHold {
+  moment: ManagerCamState | null;
+  managerLine: string | null;
+  managerPose: ManagerPose | null;
+  mascotPose: MascotPose | null;
+  mascotLine: string | null;
+  /** Match minute and wall-clock time of the last swap. */
+  minute: number;
+  at: number;
+}
+
+export function freshCamHold(): CamHold {
+  return { moment: null, managerLine: null, managerPose: null, mascotPose: null, mascotLine: null, minute: -1, at: 0 };
+}
+
+export interface MatchCamCaptions {
+  managerState: ManagerCamState;
+  manager: string;
+  managerPose: ManagerPose;
+  mascotPose: MascotPose;
+  mascot: string;
+  hold: CamHold;
+}
+
+/**
+ * Moment-locked Manager Cam / Mascot Cam pick. The line is drawn from the active moment pool when
+ * the scene is entered (keyed on seed/matchday/minute/scoreline, dodging the previous line) and is
+ * then held: non-moment swaps only happen after CAM_HOLD_MINUTES match minutes (or CAM_HOLD_MS
+ * real time) or on a major event (goal / red / pen / whistle).
+ */
+export function camCaptionsFor(
+  state: SaveState,
+  session: MatchdaySession,
+  hold: CamHold,
+  opts: { majorEvent?: boolean; now?: number } = {},
+): MatchCamCaptions {
+  const live = session.live[session.playerIndex];
+  const playerSide = live.home.isPlayer ? live.home : live.away;
+  const oppSide = live.home.isPlayer ? live.away : live.home;
+  const diff = playerSide.score - oppSide.score;
+  const safe = mathematicallySafe(state);
+  const minute = live.finished ? 90 : live.minute;
+  const halfTime = !live.finished && live.minute === 45;
+  const ctx = { finished: live.finished, safe, minute, halfTime };
+  const moment = managerCamState(diff, ctx);
+  const now = opts.now ?? Date.now();
+  const hasScene =
+    hold.moment === moment &&
+    hold.managerLine !== null &&
+    hold.managerPose !== null &&
+    hold.mascotPose !== null &&
+    hold.mascotLine !== null;
+  const cooled = minute - hold.minute >= CAM_HOLD_MINUTES || now - hold.at >= CAM_HOLD_MS;
+  const swap = !hasScene || opts.majorEvent === true || cooled;
+  if (swap) {
+    const key = `${state.seed}|${state.matchday}|${minute}|${live.home.score}-${live.away.score}|${moment}`;
+    const manager = pickCamLine(MANAGER_CAPTIONS[moment], `${key}|MGR`, hold.managerLine);
+    const gaffer = pickManagerPose(moment, `${key}|MGRPOSE`, hold.managerPose);
+    const pose = pickMascotPose(moment, `${key}|DINO`, hold.mascotPose);
+    const mascot = pickCamLine(MASCOT_CAPTIONS[pose], `${key}|CAP|${pose}`, hold.mascotLine);
+    return {
+      managerState: moment,
+      manager,
+      managerPose: gaffer,
+      mascotPose: pose,
+      mascot,
+      hold: {
+        moment,
+        managerLine: manager,
+        managerPose: gaffer,
+        mascotPose: pose,
+        mascotLine: mascot,
+        minute,
+        at: now,
+      },
+    };
+  }
+  return {
+    managerState: moment,
+    manager: hold.managerLine as string,
+    managerPose: hold.managerPose as ManagerPose,
+    mascotPose: hold.mascotPose as MascotPose,
+    mascot: hold.mascotLine as string,
+    hold,
+  };
 }
 
 function eventHtml(e: MatchEvent): string {
@@ -133,11 +243,19 @@ export function renderMatchView(state: SaveState, session: MatchdaySession, ui: 
   const oppSide = live.home.isPlayer ? live.away : live.home;
   const diff = playerSide.score - oppSide.score;
   const safe = mathematicallySafe(state);
-  const managerTier = camTier(diff, live.home.isPlayer, live.preMood, { finished: live.finished, safe });
-  const fanTier = supporterTier(diff, live.preMood, safe);
-  const dinoPose = mascotPose(diff);
-  const booth = ui.booth ?? boothLines(live, playerSide, oppSide);
   const minute = live.finished ? 90 : live.minute;
+  const camCtx = { finished: live.finished, safe, minute, halfTime: !live.finished && live.minute === 45 };
+  const fanTier = supporterTier(diff, live.preMood, safe);
+  const managerState = managerCamState(diff, camCtx);
+  const managerPose =
+    ui.managerPose ?? pickManagerPose(managerState, `${state.seed}|${state.matchday}|${minute}|MGRPOSE|${managerState}`);
+  const dinoPose = ui.mascotPose ?? mascotPose(diff, camCtx);
+  const managerCaption =
+    ui.managerCaption ??
+    pickCamLine(MANAGER_CAPTIONS[managerState], `${state.seed}|${state.matchday}|${minute}|MGR|${managerState}`);
+  const mascotCaption =
+    ui.mascotCaption ?? pickCamLine(MASCOT_CAPTIONS[dinoPose], `${state.seed}|${state.matchday}|${minute}|DINO|${dinoPose}`);
+  const booth = ui.booth ?? boothLines(live, playerSide, oppSide);
 
   const commentary =
     live.events.slice(-50).map(eventHtml).join('') ||
@@ -168,8 +286,8 @@ export function renderMatchView(state: SaveState, session: MatchdaySession, ui: 
     <div class="match-grid">
       <div class="cam-col">
         <div class="cam-label">MANAGER CAM</div>
-        <div class="cam-frame">${managerCamSvg(managerTier)}</div>
-        <div class="cam-caption mono">"${MANAGER_CAPTIONS[managerTier - 1]}"</div>
+        <div class="cam-frame">${managerCamSvg(managerPose)}</div>
+        <div class="cam-caption mono">"${managerCaption}"</div>
       </div>
       <div class="center-col">
         ${boothHtml(live, booth, commentary)}
@@ -188,7 +306,7 @@ export function renderMatchView(state: SaveState, session: MatchdaySession, ui: 
         <div class="cam-caption mono">"${SUPPORTER_CAPTIONS[fanTier - 1]}"</div>
         <div class="cam-label">MASCOT CAM</div>
         <div class="cam-frame">${mascotCamSvg(dinoPose)}</div>
-        <div class="cam-caption mono">"${MASCOT_CAPTIONS[dinoPose]}"</div>
+        <div class="cam-caption mono">"${mascotCaption}"</div>
       </div>
     </div>
   </div>`;

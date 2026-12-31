@@ -289,8 +289,13 @@ input[type='number'] {
   box-shadow: inset 0 0 0 1px #00a0e0;
 }
 
-.row-target td {
+/* VIEW highlight: must win over the later greyed row styles (row-refuses / row-locked / row-own). */
+.row-target td,
+.row-target.row-refuses td,
+.row-target.row-locked td,
+.row-target.row-own td {
   background: #ffffcc;
+  color: #000000;
 }
 
 .badge-listed {
@@ -1537,6 +1542,14 @@ input[type='number'] {
   .mascot-dance,
   .mascot-cheer,
   .mascot-pace,
+  .mascot-hop,
+  .mascot-point,
+  .mascot-shrug,
+  .mascot-slump,
+  .mascot-strut,
+  .mascot-drum,
+  .mascot-melt,
+  .mascot-wave,
   .mascot-note,
   .mascot-sweat,
   .tick-flash {
@@ -1597,6 +1610,54 @@ input[type='number'] {
   animation: mascot-pace 0.6s infinite alternate ease-in-out;
 }
 
+.mascot-hop {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-hop 0.3s infinite alternate ease-in-out;
+}
+
+.mascot-point {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-point 0.45s infinite alternate ease-in-out;
+}
+
+.mascot-shrug {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-shrug 0.7s infinite alternate ease-in-out;
+}
+
+.mascot-slump {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-slump 0.9s infinite alternate ease-in-out;
+}
+
+.mascot-strut {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-strut 0.55s infinite alternate ease-in-out;
+}
+
+.mascot-drum {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-drum 0.22s infinite alternate ease-in-out;
+}
+
+.mascot-melt {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-melt 1.3s infinite alternate ease-in-out;
+}
+
+.mascot-wave {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: mascot-wave 0.5s infinite alternate ease-in-out;
+}
+
 .mascot-note {
   animation: mascot-note 0.5s infinite alternate;
 }
@@ -1647,6 +1708,78 @@ input[type='number'] {
   }
   to {
     opacity: 0.35;
+  }
+}
+
+@keyframes mascot-hop {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes mascot-point {
+  from {
+    transform: translateX(-3px) rotate(-2deg);
+  }
+  to {
+    transform: translateX(4px) rotate(2deg);
+  }
+}
+
+@keyframes mascot-shrug {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes mascot-slump {
+  from {
+    transform: rotate(-2deg);
+  }
+  to {
+    transform: rotate(2deg);
+  }
+}
+
+@keyframes mascot-strut {
+  from {
+    transform: translateX(-2px) rotate(-3deg);
+  }
+  to {
+    transform: translateX(3px) rotate(3deg);
+  }
+}
+
+@keyframes mascot-drum {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(2px);
+  }
+}
+
+@keyframes mascot-melt {
+  from {
+    transform: translateY(16px) scaleY(1);
+  }
+  to {
+    transform: translateY(22px) scaleY(0.9);
+  }
+}
+
+@keyframes mascot-wave {
+  from {
+    transform: rotate(-6deg);
+  }
+  to {
+    transform: rotate(8deg);
   }
 }
 

@@ -66,7 +66,6 @@ import {
   SQUAD_LIMIT,
   acceptOffer,
   academyWaiversRemaining,
-  askingPrice,
   bidForPlayer,
   completeTerms,
   counterIncomingOffer,
@@ -75,13 +74,13 @@ import {
   ffpPointsDeducted,
   freeAgentCapReached,
   freeAgentSigningsUsed,
+  hasRefused,
   isBlocked,
   listRivalRumours,
   listTargets,
   makeOffer,
   marketTotal,
   negotiateWage,
-  refusesToJoin,
   rejectOffer,
   releasePenalty,
   releasePlayer,
@@ -113,7 +112,7 @@ import { RETRAIN_COST, retrainTargets, startRetraining } from '../engine/retrain
 import { POS_ORDER, academySigningFee, academyWage, calcOvr, presidentBriefing } from '../engine/generator';
 import { RNG, mixSeed } from '../engine/rng';
 import { autoResolvePendingTrainingInjury, currentDrama, resolveDrama } from '../engine/drama';
-import { relegationRanks, renderMatchView } from './matchView';
+import { camCaptionsFor, freshCamHold, relegationRanks, renderMatchView, type CamHold } from './matchView';
 import { boothLines, routineBoothLine, type BoothLine } from './cams';
 
 type TabKey = 'overview' | 'squad' | 'league' | 'transfers' | 'training';
@@ -197,8 +196,11 @@ interface Ui {
   relegRanks: Record<string, number>;
   /** Clubs that climbed or dropped in the 14-20 table on the latest tick. */
   relegMoves: Record<string, 'up' | 'down'>;
+  /** Moment-locked Manager/Dino cam scene (moment, held captions and pose). */
+  camHold: CamHold;
+  /** Set by the watch tick when a major event (goal / red / pen / whistle) just happened. */
+  camKick: boolean;
   flash: string;
-  muted: boolean;
   crt: boolean;
   /** Transient CRT toggle timestamps for the hidden seed dialog (never persisted). Only MD 20 counts, 5s sliding window. */
   crtToggleAt: number[];
@@ -253,8 +255,9 @@ function freshUi(): Ui {
     tickerFlashAt: {},
     relegRanks: {},
     relegMoves: {},
+    camHold: freshCamHold(),
+    camKick: false,
     flash: '',
-    muted: false,
     crt: loadCrtPref(),
     crtToggleAt: [],
     timer: null,
@@ -327,7 +330,6 @@ function render(): void {
       <div class="titlebar">
         <span class="titlebar-text">RCL98 - ${currentClub(state).name}</span>
         <button class="${ui.crt ? 'active' : ''}" data-action="crt">CRT</button>
-        <button data-action="mute">${ui.muted ? 'UNMUTE' : 'MUTE'}</button>
         <button data-action="new-run-dialog">NEW RUN</button>
       </div>
       <div class="tabs" id="tabs">${tabsHtml()}</div>
@@ -415,11 +417,18 @@ function contentHtml(): string {
       const elapsed = now - ui.tickerFlashAt[idx];
       if (elapsed < TICKER_FLASH_MS) tickerFlash[idx] = elapsed;
     }
+    const cam = camCaptionsFor(state, ui.session, ui.camHold, { majorEvent: ui.camKick, now });
+    ui.camHold = cam.hold;
+    ui.camKick = false;
     return renderMatchView(state, ui.session, {
       flash: ui.flash,
       booth: ui.booth ?? undefined,
       tickerFlash,
       relegMoves: ui.relegMoves,
+      managerCaption: cam.manager,
+      managerPose: cam.managerPose,
+      mascotCaption: cam.mascot,
+      mascotPose: cam.mascotPose,
     });
   }
   switch (ui.tab) {
@@ -1382,7 +1391,11 @@ function transfersHtml(): string {
             const p = club.squad.find((x) => x.id === o.playerId);
             if (!p) return '';
             const buyer = teamById(state.league, o.fromClubId);
-            return `<tr><td>${p.name} ${xiTag(p, xiIds, benchIds)}${p.transferable || p.listed ? ' <span class="badge-listed" title="On your transfer list">LISTED</span>' : ''}${p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
+            const listTag =
+              p.transferable || p.listed
+                ? '<span class="badge-listed" title="On your transfer list">LISTED</span>'
+                : '<span class="muted" title="Not on your transfer list — a rival is trying to prise him away">NOT LISTED</span>';
+            return `<tr><td>${p.name} ${xiTag(p, xiIds, benchIds)} ${listTag}${p.suspendedUntilSeasonEnd ? ` ${suspendedBadge()}` : ''}</td><td>${p.pos}</td><td class="num">${p.ovr}</td><td>${buyer.name}</td><td class="num">${money(o.fee)}</td>
               <td><button data-action="offer-accept:${o.id}">ACCEPT</button> <button data-action="offer-counter:${o.id}" title="Demand a higher fee">COUNTER</button> <button data-action="offer-reject:${o.id}">REJECT</button></td></tr>`;
           })
           .join('')}</tbody></table>`;
@@ -1391,7 +1404,7 @@ function transfersHtml(): string {
     .map((r) => {
       const p = r.player;
       const fee = r.counter ?? r.asking;
-      const refuses = open && r.refuses;
+      const refuses = r.refuses;
       const rumour = rumourByPlayer.get(p.id);
       const blockedTip = 'This club has blacklisted you for the rest of the season';
       const refusesTip = 'Refuses to drop into a relegation battle — he will not discuss terms';
@@ -1416,8 +1429,8 @@ function transfersHtml(): string {
                   ? 'Listed'
                   : '';
       const embargoAction = r.free
-        ? `<button disabled title="${embargoTip}">SIGN FREE</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`
-        : `<button disabled title="${embargoTip}">PAY TRANSFER FEE</button> <button disabled title="${embargoTip}">MAKE AN OFFER</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`;
+        ? `<button disabled title="${embargoTip}">SIGN FREE</button> ${suspendedBadge(embargoTip)}`
+        : `<button disabled title="${embargoTip}">PAY TRANSFER FEE</button> <button disabled title="${embargoTip}">MAKE AN OFFER</button> ${suspendedBadge(embargoTip)}`;
       const action = r.mine
         ? '<span class="muted">—</span>'
         : r.suspended
@@ -1461,21 +1474,12 @@ function transfersHtml(): string {
     .map((r) => {
       const p = r.player;
       const blocked = isBlocked(state, r.clubId);
-      const asking = askingPrice(p);
-      const refuses = open && refusesToJoin(state, teamById(state.league, r.clubId), p);
+      const refused = hasRefused(state, p.id);
       const action = !open
         ? '<span class="muted">CLOSED</span>'
-        : `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button> ${
-            embargo
-              ? `<button disabled title="${embargoTip}">PAY TRANSFER FEE</button> <span class="badge-refuses" title="${embargoTip}">FFP EMBARGO</span>`
-              : refuses
-              ? '<span class="badge-refuses" title="Refuses to join a relegation battle">REFUSES</span>'
-              : blocked
-                ? '<span class="badge-refuses" title="That club has blacklisted you for the rest of the season">BLACKLISTED</span>'
-                : `<button data-action="rumour-bid:${p.id}" title="Pay ${money(asking)} to gazump the rival">PAY TRANSFER FEE</button>`
-          }`;
+        : `<button data-action="rumour-find:${p.id}" title="Highlight this target in the wanted list">VIEW</button>`;
       const rivalSub = r.offer ? (r.listed ? 'LISTED TARGET' : 'TARGET') : 'PASSIVE INTEREST';
-      return `<tr class="${blocked || refuses ? 'row-refuses' : ''}">
+      return `<tr class="${blocked || refused ? 'row-refuses' : ''}">
         <td>${p.name}<br><span class="muted">${p.pos} · ${r.clubName}</span></td>
         <td>${r.rivalName}<br><span class="muted">${rivalSub}</span></td>
         <td class="num">${r.bid !== null ? money(r.bid) : '—'}</td>
@@ -1561,7 +1565,7 @@ function transfersHtml(): string {
           <div class="status-legend-item"><span class="legend-term"><span class="badge-own">P1 SQUAD</span></span><span>Your own squad.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-suspended">SUSPENDED</span></span><span>Banned until the end of the season after an FA scandal.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">BLACKLISTED</span></span><span>Club has blacklisted you for the rest of the season — bottom-five relegation rivals may do this the moment you bid.</span></div>
-          <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">REFUSES</span></span><span>Will not join a relegation battle.</span></div>
+          <div class="status-legend-item"><span class="legend-term"><span class="badge-refuses">REFUSES</span></span><span>Rejected your approach after a bid — will not join a relegation battle.</span></div>
           <div class="status-legend-item"><span class="legend-term"><span class="badge-locked">LOCKED</span></span><span>Already moved this window — won't move again.</span></div>
         </div>
       </div>
@@ -2288,15 +2292,18 @@ function handleChange(rawKey: string, value: string): void {
     }
     case 'f-pos':
       ui.filter.pos = value as Pos | 'ALL';
+      ui.targetId = null;
       render();
       return;
     case 'f-mode':
       ui.filter.mode = value as TargetMode;
+      ui.targetId = null;
       render();
       return;
     case 'f-max': {
       const n = parseInt(value, 10);
       ui.filter.maxFee = Number.isFinite(n) ? n : null;
+      ui.targetId = null;
       render();
       return;
     }
@@ -2580,6 +2587,7 @@ function handleAction(action: string): void {
         ui.filter.sort = key;
         ui.filter.dir = 'desc';
       }
+      ui.targetId = null;
       render();
       return;
     }
@@ -2591,10 +2599,6 @@ function handleAction(action: string): void {
       return;
     case 'new-offer':
       startNewRun(defaultSeed());
-      return;
-    case 'mute':
-      ui.muted = !ui.muted;
-      render();
       return;
     case 'new-run-dialog':
       ui.dialog = { kind: 'newrun' };
@@ -2703,18 +2707,22 @@ function handleAction(action: string): void {
     }
     case 'toggle-funds':
       ui.filter.hideOverBudget = !ui.filter.hideOverBudget;
+      ui.targetId = null;
       render();
       return;
     case 'toggle-tactic':
       ui.filter.tacticOnly = !ui.filter.tacticOnly;
+      ui.targetId = null;
       render();
       return;
     case 'toggle-listed':
       ui.filter.listedOnly = !ui.filter.listedOnly;
+      ui.targetId = null;
       render();
       return;
     case 'clear-filters':
       ui.filter = { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'ovr', dir: 'desc', tacticOnly: false, listedOnly: false };
+      ui.targetId = null;
       render();
       return;
     case 'makeoffer': {
@@ -2926,6 +2934,7 @@ function runBid(playerId: string): void {
   const info = targetInfo(state, playerId);
   const outcome = bidForPlayer(state, playerId);
   persist();
+  if (outcome.status === 'ACCEPTED') ui.targetId = null;
   if (outcome.status === 'PLAYER_TERMS') {
     ui.dialog = {
       kind: 'terms',
@@ -2971,8 +2980,9 @@ function jumpToTarget(playerId: string): void {
   render();
   const row = rootEl.querySelector('.row-target') as HTMLElement | null;
   if (row) {
+    row.setAttribute('tabindex', '-1');
     row.scrollIntoView({ block: 'center' });
-    row.focus?.();
+    row.focus();
   }
 }
 
@@ -3406,6 +3416,8 @@ function startWatch(): void {
   ui.tickerFlashAt = {};
   ui.relegRanks = relegationRanks(state, ui.session);
   ui.relegMoves = {};
+  ui.camHold = freshCamHold();
+  ui.camKick = false;
   const live = ui.session.live[ui.session.playerIndex];
   const sides = sidesOf(live);
   ui.booth = boothLines(live, sides.player, sides.opp);
@@ -3426,6 +3438,8 @@ function sidesOf(live: LiveMatch): { player: LiveSide; opp: LiveSide; key: Match
 
 const BOOTH_HOLD_MS_1X = 2200;
 const MAJOR_EVENT_KINDS = new Set(['goal', 'red', 'injury', 'pen', 'whistle']);
+/** Events that let the Manager/Dino cams break their hold early (goals, reds, pens, the whistle). */
+const CAM_EVENT_KINDS = new Set(['goal', 'red', 'pen', 'whistle']);
 
 function continueAfterMatch(): void {
   if (!ui.session) return;
@@ -3436,6 +3450,8 @@ function continueAfterMatch(): void {
   ui.flash = '';
   ui.relegRanks = {};
   ui.relegMoves = {};
+  ui.camHold = freshCamHold();
+  ui.camKick = false;
   ui.selSlot = null;
   ui.benchSel = null;
   ui.assistLog = [];
@@ -3454,27 +3470,6 @@ function clearTick(): void {
   }
 }
 
-let audioCtx: AudioContext | null = null;
-
-/** Tiny square-wave blip for goals — synthesised, so zero audio assets. */
-function beep(freq: number, dur: number): void {
-  if (ui.muted) return;
-  try {
-    if (!audioCtx) audioCtx = new AudioContext();
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'square';
-    osc.frequency.value = freq;
-    gain.gain.value = 0.04;
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start();
-    osc.stop(audioCtx.currentTime + dur);
-  } catch (err) {
-    console.error('RCL98 audio failed', err);
-  }
-}
-
 function scheduleTick(): void {
   clearTick();
   if (!ui.session) return;
@@ -3487,8 +3482,6 @@ function scheduleTick(): void {
     tickSession(ui.session, 1);
     const now = playerLive();
     const fresh = now.events.slice(before);
-    const scored = fresh.some((e) => e.kind === 'goal');
-    if (scored) beep(880, 0.18);
     // Rival score changes trigger a single Teletext pulse; the final whistle clears all flashes.
     ui.session.live.forEach((m, i) => {
       const sig = `${m.home.score}-${m.away.score}`;
@@ -3513,6 +3506,8 @@ function scheduleTick(): void {
     }
     const sides = sidesOf(now);
     const major = fresh.some((e) => MAJOR_EVENT_KINDS.has(e.kind));
+    // Cams only break their moment hold on goals, reds, penalties or the whistle.
+    ui.camKick = now.finished || fresh.some((e) => CAM_EVENT_KINDS.has(e.kind));
     const held = Date.now() - ui.boothAt >= BOOTH_HOLD_MS_1X;
     const bucket = Math.floor(now.minute / 10);
     if (major || now.finished) {

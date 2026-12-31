@@ -214,6 +214,7 @@ export function createGame(seed: number): SaveState {
     deadlineSpecials: [],
     history: [],
     blockedClubs: [],
+    refusedPlayers: [],
     academy: [],
     academySeason: '',
     academyPoolSize: ACADEMY_POOL_SIZE,
@@ -1086,6 +1087,27 @@ function normaliseFreeAgentSignings(state: SaveState): void {
 }
 
 /**
+ * Older v10 saves predate revealed transfer refusals: keep the list clean (unique non-empty player
+ * ids) so the save loads without a SAVE_VERSION bump.
+ */
+function normaliseRefusedPlayers(state: SaveState): void {
+  const raw = state.refusedPlayers as unknown;
+  const ids = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+  state.refusedPlayers = Array.from(new Set(ids));
+}
+
+/**
+ * The sound system is gone: strip any legacy audio/mute flags a v10 save may still carry instead
+ * of dropping the save or bumping SAVE_VERSION.
+ */
+function normaliseLegacySound(state: SaveState): void {
+  const legacy = state as SaveState & Record<string, unknown>;
+  for (const key of ['muted', 'sound', 'sfx', 'audio', 'soundEnabled']) {
+    if (key in legacy) delete legacy[key];
+  }
+}
+
+/**
  * Older v10 saves predate the FFP sanction: default the embargo season to null and the docked
  * points to 0 so pre-FFP saves load cleanly, and make sure any stored alert carries a player list.
  */
@@ -1383,6 +1405,8 @@ export function loadGame(): SaveState | null {
     normaliseOvrBaseline(parsed);
     normaliseLedger(parsed);
     normaliseFreeAgentSignings(parsed);
+    normaliseRefusedPlayers(parsed);
+    normaliseLegacySound(parsed);
     normaliseEmergencyAcademyWaivers(parsed);
     normaliseTraining(parsed);
     normaliseExtraTrainingPoints(parsed);

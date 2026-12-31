@@ -349,6 +349,8 @@ export interface SaveState {
   history: MatchHistoryEntry[];
   /** Club ids that have blacklisted the manager for the rest of the season after a lowball. */
   blockedClubs: string[];
+  /** Players already revealed as refusing a relegation-battle move (only after a rejected bid). */
+  refusedPlayers?: string[];
   /** Season's youth academy prospect pool (10 per season; promoted prospects leave the pool). */
   academy: Player[];
   /** Season the current academy pool was rolled for; re-rolled only when the season changes. */
