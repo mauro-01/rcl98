@@ -505,6 +505,24 @@ export function mascotCamSvg(pose: MascotPose): string {
 
 // ---------------------------------------------------------------- commentary booth
 
+/** Dark CRT studio fill for the space flanking a booth avatar (scanlines + grid, no gradients). */
+export function avatarBackdropSvg(id: string): string {
+  return `<svg class="avatar-backdrop" viewBox="0 0 180 116" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <pattern id="${id}" width="18" height="18" patternUnits="userSpaceOnUse">
+        <rect width="18" height="18" fill="#0a1526"/>
+        <rect x="0" y="0" width="18" height="1" fill="#16263f"/>
+        <rect x="0" y="9" width="18" height="1" fill="#101d31"/>
+        <rect x="0" y="0" width="1" height="18" fill="#16263f"/>
+      </pattern>
+    </defs>
+    <rect width="180" height="116" fill="url(#${id})"/>
+    <rect x="0" y="0" width="180" height="8" fill="#04080f" opacity="0.6"/>
+    <rect x="0" y="108" width="180" height="8" fill="#04080f" opacity="0.6"/>
+    <rect x="0" y="0" width="180" height="116" fill="none" stroke="#1c3355" stroke-width="2"/>
+  </svg>`;
+}
+
 /** Narrator (play-by-play): clean shirt, tie, specs, microphone. */
 export function narratorHeadSvg(): string {
   return `<svg class="head-svg" viewBox="0 0 120 120" preserveAspectRatio="xMidYMid meet">
@@ -559,9 +577,40 @@ export function colorHeadSvg(): string {
 
 
 
+/** Co-analyst: grey side-parted hair, square glasses, green blazer, headset and notebook. */
+export function analystHeadSvg(): string {
+  return `<svg class="head-svg" viewBox="0 0 120 120" preserveAspectRatio="xMidYMid meet">
+    <rect width="120" height="120" fill="#0c1c14"/>
+    <rect y="98" width="120" height="22" fill="#16301f"/>
+    <path d="M16 120 L26 92 Q60 78 94 92 L104 120 Z" fill="#1f4a2c" stroke="#000" stroke-width="1.5"/>
+    <path d="M50 84 L60 106 L70 84 Z" fill="#f0ecd8" stroke="#000" stroke-width="1"/>
+    <rect x="57" y="86" width="6" height="26" fill="#c8a000" stroke="#000" stroke-width="1"/>
+    <rect x="52" y="72" width="16" height="14" fill="#c98f68" stroke="#000" stroke-width="1"/>
+    <ellipse cx="60" cy="52" rx="25" ry="27" fill="#d9a07a" stroke="#000" stroke-width="1.5"/>
+    <path d="M35 46 Q34 26 58 22 Q84 20 86 44 Q74 32 58 34 Q44 36 35 46 Z" fill="#b8b8b8" stroke="#000" stroke-width="1"/>
+    <path d="M58 22 Q62 30 56 34" stroke="#8e8e8e" stroke-width="1.4" fill="none"/>
+    <rect x="39" y="43" width="18" height="13" fill="#e8f0ff" stroke="#000" stroke-width="2"/>
+    <rect x="63" y="43" width="18" height="13" fill="#e8f0ff" stroke="#000" stroke-width="2"/>
+    <line x1="57" y1="48" x2="63" y2="48" stroke="#000" stroke-width="2"/>
+    <rect x="46" y="48" width="4" height="3" fill="#000"/>
+    <rect x="70" y="48" width="4" height="3" fill="#000"/>
+    <path d="M41 40 L57 42" stroke="#000" stroke-width="2"/>
+    <path d="M79 40 L63 42" stroke="#000" stroke-width="2"/>
+    <path d="M60 54 L58 63 L63 63" stroke="#000" stroke-width="1.4" fill="none"/>
+    <ellipse class="tv-mouth" cx="60" cy="72" rx="7" ry="4.5" fill="#400000" stroke="#000" stroke-width="1.4"/>
+    <path d="M35 42 Q60 8 85 42" stroke="#101010" stroke-width="3" fill="none"/>
+    <rect x="30" y="42" width="6" height="14" fill="#101010"/>
+    <path d="M36 62 Q46 74 56 74" stroke="#101010" stroke-width="2" fill="none"/>
+    <circle cx="57" cy="74" r="2.5" fill="#303030"/>
+    <rect x="90" y="82" width="20" height="22" fill="#f4f0d8" stroke="#000" stroke-width="1.5"/>
+    <path d="M93 88 H107 M93 93 H107 M93 98 H103" stroke="#607080" stroke-width="1.2"/>
+  </svg>`;
+}
+
 export interface BoothLine {
   narrator: string;
   color: string;
+  analyst: string;
 }
 
 function nth<T>(arr: T[], n: number): T {
@@ -641,6 +690,75 @@ const COLOR_WIN = ['That is a proper shift. Drink it in.', 'Three points. Hide t
 const COLOR_DRAW = ['A point. Not a lot, but it is a point.', 'Two points dropped, say the fans.'];
 const COLOR_LOSS = ['Well. That was grim.', 'Nobody speak. Just get on the coach.'];
 
+const ANALYST_IDLE = [
+  'Watch the holding midfielder — he is dropping far too deep.',
+  'Both full-backs are high, so the space is in behind them.',
+  'They are pressing in twos and it is working for now.',
+  'Set-piece routine looks well drilled, keep an eye on the back post.',
+  'The back four is too flat — one ball over the top and they are gone.',
+  'Legs are getting heavy in the middle of the park.',
+  'Two banks of four now. They are settling for what they have.',
+  'Every clearance is coming straight back. No out ball at all.',
+];
+
+const ANALYST_TACTICS = [
+  'Tactically they are matching up in midfield, man for man.',
+  'Watch the second phase — every knock-down is being fought for.',
+  'A substitution would change the tempo of this half.',
+  'Set-piece delivery has been the best part of this display.',
+  'They need a foothold before this turns into a long afternoon.',
+  'Compact shape, quick break. That is the plan from the bench.',
+];
+
+const ANALYST_GOAL_FOR = [
+  'Textbook: the press won it high and they punished the mistake.',
+  'That was worked on the training ground all week. Lovely stuff.',
+  'Second phase from the corner — nobody picked up the runner.',
+];
+
+const ANALYST_GOAL_AGAINST = [
+  'The line dropped too early and invited the cross.',
+  'Lost the first header and never recovered the second ball.',
+  'Fell asleep at the back post. Schoolboy stuff.',
+];
+
+const ANALYST_SAVE = [
+  'Good positioning before the shot. He made it look simple.',
+  'The wall did its job and the keeper did the rest.',
+];
+
+const ANALYST_CHANCE = [
+  'One more touch and he is in there. He knew it too.',
+  'Took it early — a yard closer and it is on target.',
+  'Wasteful. The overlap was unmarked on the far side.',
+];
+
+const ANALYST_SETPIECE = [
+  'He has to be careful now — one more and he walks.',
+  'That is a free kick in a dangerous area. Everyone up for it.',
+  'Referee had a clear view of that one, no complaints.',
+];
+
+const ANALYST_INJURY = [
+  'He has been carrying that knock for ten minutes already.',
+  'A forced change. That limits the options from the bench.',
+];
+
+const ANALYST_WIN = [
+  'Full-time: three points, and the shape held up under pressure.',
+  'Full-time: the press dropped off late, but the win is what counts.',
+];
+
+const ANALYST_DRAW = [
+  'Full-time: two points dropped, and the midfield was overrun late.',
+  'Full-time: a fair point on the balance of chances.',
+];
+
+const ANALYST_LOSS = [
+  'Full-time: too many gaps between the lines all afternoon.',
+  'Full-time: the set-pieces cost them, and the chase left holes.',
+];
+
 const MOOD_LINES: Record<FansMood, string[]> = {
   CALM: ['The mood is almost pleasant. Suspiciously so.'],
   RESTLESS: ['You can hear the murmuring. They have seen this before.'],
@@ -657,7 +775,7 @@ export function boothLines(live: LiveMatch, playerSide: LiveSide, oppSide: LiveS
   const sideKey = playerSide === live.home ? 'home' : 'away';
   const last = [...events].reverse().find((e) => e.kind !== 'info' && e.kind !== 'sub');
   if (!last) {
-    return { narrator: nth(NARRATOR_IDLE, n), color: nth(COLOR_IDLE, n) };
+    return { narrator: nth(NARRATOR_IDLE, n), color: nth(COLOR_IDLE, n), analyst: nth(ANALYST_IDLE, n) };
   }
   const clean = last.text.replace(/^\d+' /, '');
   const sentence = clean.split(/\.\s/)[0].replace(/\.$/, '');
@@ -691,10 +809,35 @@ export function boothLines(live: LiveMatch, playerSide: LiveSide, oppSide: LiveS
     default:
       color = nth(COLOR_IDLE, n);
   }
+  let analyst: string;
+  switch (last.kind) {
+    case 'goal':
+      analyst = nth(last.side === sideKey ? ANALYST_GOAL_FOR : ANALYST_GOAL_AGAINST, n);
+      break;
+    case 'save':
+      analyst = nth(ANALYST_SAVE, n);
+      break;
+    case 'chance':
+      analyst = nth(ANALYST_CHANCE, n);
+      break;
+    case 'card':
+    case 'red':
+    case 'pen':
+      analyst = nth(ANALYST_SETPIECE, n);
+      break;
+    case 'injury':
+      analyst = nth(ANALYST_INJURY, n);
+      break;
+    case 'whistle':
+      analyst = diff > 0 ? nth(ANALYST_WIN, n) : diff === 0 ? nth(ANALYST_DRAW, n) : nth(ANALYST_LOSS, n);
+      break;
+    default:
+      analyst = nth(ANALYST_IDLE, n);
+  }
   const angry = (live.preMood === 'HOSTILE' || live.preMood === 'BOILING') && diff <= 0;
   if (angry && live.minute % 3 === 0) color = nth(MOOD_LINES[live.preMood], n);
   else if (!angry && live.minute % 11 === 0) color = nth(MOOD_LINES[live.preMood], n);
-  return { narrator: clip(narrator, 130), color: clip(color, 110) };
+  return { narrator: clip(narrator, 130), color: clip(color, 110), analyst: clip(analyst, 110) };
 }
 
 /** Routine banter for the every-10-minutes booth update (`bucket` = Math.floor(minute / 10)). */
@@ -709,6 +852,10 @@ export function routineBoothLine(live: LiveMatch, playerSide: LiveSide, oppSide:
   } else if (diff === 0 && bucket % 3 === 0) {
     color = nth(MOOD_LINES[mood], bucket);
   }
-  return { narrator: clip(nth(NARRATOR_IDLE, bucket + 3), 130), color: clip(color, 110) };
+  return {
+    narrator: clip(nth(NARRATOR_IDLE, bucket + 3), 130),
+    color: clip(color, 110),
+    analyst: clip(nth(ANALYST_TACTICS, bucket), 110),
+  };
 }
 

@@ -5,6 +5,8 @@ import {
   MANAGER_CAPTIONS,
   MASCOT_CAPTIONS,
   SUPPORTER_CAPTIONS,
+  analystHeadSvg,
+  avatarBackdropSvg,
   boothLines,
   camTier,
   colorHeadSvg,
@@ -29,15 +31,6 @@ export interface MatchUiState {
 
 function eventHtml(e: MatchEvent): string {
   return `<div class="cmt cmt-${e.kind}"><span class="cmt-min">${e.minute}'</span> ${e.text}</div>`;
-}
-
-function matchNoteHtml(ui: MatchUiState, finished: boolean): string {
-  return `<div class="muted match-note">${
-    finished
-      ? 'Full time — select the OVERVIEW tab to continue.'
-      : 'No manual substitutions in this build — tired legs and injuries are covered from the bench automatically.'
-  }</div>
-    ${ui.flash ? `<div class="match-flash">${ui.flash}</div>` : ''}`;
 }
 
 /** Teletext/Vidiprinter row: LIVE / HT / FT cue, then the scoreline. */
@@ -121,9 +114,11 @@ function boothHtml(live: LiveMatch, lines: BoothLine, commentary: string): strin
     <div class="cabin">
       <div class="cabin-stack">
         <div class="bubble"><span class="bubble-tag">NARRATOR</span>${lines.narrator}</div>
-        <div class="avatar-row"><div class="head-frame">${narratorHeadSvg()}</div></div>
-        <div class="bubble bubble-color"><span class="bubble-tag">COLOR</span>${lines.color}</div>
-        <div class="avatar-row"><div class="head-frame">${colorHeadSvg()}</div></div>
+        <div class="avatar-row">${avatarBackdropSvg('narrator-backdrop')}<div class="head-frame">${narratorHeadSvg()}</div></div>
+        <div class="bubble bubble-color"><span class="bubble-tag">COMMENTATOR</span>${lines.color}</div>
+        <div class="avatar-row">${avatarBackdropSvg('color-backdrop')}<div class="head-frame">${colorHeadSvg()}</div></div>
+        <div class="bubble bubble-analyst"><span class="bubble-tag">CO-ANALYST</span>${lines.analyst}</div>
+        <div class="avatar-row">${avatarBackdropSvg('analyst-backdrop')}<div class="head-frame">${analystHeadSvg()}</div></div>
       </div>
     </div>
     <div class="commentary" id="commentary">${commentary}</div>
@@ -186,7 +181,6 @@ export function renderMatchView(state: SaveState, session: MatchdaySession, ui: 
           </div>
           ${relegationTableHtml(state, relegRows, moves)}
         </div>
-        ${matchNoteHtml(ui, live.finished)}
       </div>
       <div class="cam-col">
         <div class="cam-label">SUPPORTERS CAM</div>

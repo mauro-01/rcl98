@@ -415,7 +415,7 @@ input[type='number'] {
 
 .match-grid {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 230px;
+  grid-template-columns: 264px minmax(0, 1fr) 253px;
   gap: 8px;
   align-items: stretch;
   flex: 1;
@@ -504,11 +504,12 @@ input[type='number'] {
 /* One container: narrow 4-row speaker stack left, minute-by-minute feed right. */
 .booth-split {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: clamp(150px, 24%, 190px) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   gap: 6px;
   flex: 1;
   min-height: 0;
+  align-items: stretch;
 }
 
 .booth-split .booth-bar {
@@ -519,7 +520,8 @@ input[type='number'] {
 .booth-split .cabin {
   grid-column: 1;
   grid-row: 2;
-  align-self: start;
+  align-self: stretch;
+  min-height: 0;
 }
 
 .booth-split .commentary {
@@ -531,22 +533,43 @@ input[type='number'] {
 .cabin-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  flex: 1;
+  gap: 3px;
   min-height: 0;
 }
 
 .avatar-row {
+  position: relative;
   display: flex;
+  flex: 1 1 0;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   min-width: 0;
   min-height: 0;
+  padding: 2px;
+  background: #0a1526;
+  overflow: hidden;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
 }
 
+.avatar-row .avatar-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Locked 4-line budget so short and long lines never resize the booth mid-match. */
 .bubble {
   position: relative;
   min-width: 0;
-  min-height: 54px;
+  --bubble-h: calc(4 * 11px * 1.35 + 26px);
+  height: var(--bubble-h);
+  min-height: var(--bubble-h);
+  max-height: var(--bubble-h);
+  flex: none;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: #ffffff;
   color: #000000;
   font-family: 'Courier New', monospace;
@@ -560,6 +583,10 @@ input[type='number'] {
   background: #ffffe0;
 }
 
+.bubble-analyst {
+  background: #e6f0ff;
+}
+
 .bubble-tag {
   display: block;
   font-size: 9px;
@@ -570,8 +597,13 @@ input[type='number'] {
 }
 
 .head-frame {
-  width: 96px;
-  flex: none;
+  position: relative;
+  width: clamp(56px, 92px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 1 / 1;
+  flex: 0 1 auto;
+  min-height: 0;
   background: #000000;
   padding: 2px;
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
@@ -580,7 +612,7 @@ input[type='number'] {
 .head-svg {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
 }
 
 .tv-mouth {
