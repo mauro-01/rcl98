@@ -3,7 +3,6 @@ import { arrowFor, lineOf } from './generator';
 import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, PostMatchInjury, Team } from './types';
 
 export const FORMATIONS: Formation[] = ['4-4-2', '4-3-3', '4-3-1-2', '4-5-1', '5-3-2'];
-export const MENTALITIES: Mentality[] = ['DEFEND', 'BALANCED', 'ATTACK'];
 
 /** Severity band for a layoff length, shared by every MEDICAL REPORT source. */
 export function injurySeverity(weeks: number): PostMatchInjury['severity'] {
@@ -100,12 +99,6 @@ export const FORMATION_BLURB: Record<Formation, string> = {
   '4-3-1-2': 'Classic #10. Three in midfield, a creator behind two strikers.',
   '4-5-1': 'Crowds midfield. Strong defensively.',
   '5-3-2': 'Compact block. Ideal for nicking a draw away.',
-};
-
-export const MENTALITY_BLURB: Record<Mentality, string> = {
-  DEFEND: 'Low risk, lower attack.',
-  BALANCED: 'Neither here nor there.',
-  ATTACK: 'High risk, higher attack.',
 };
 
 // ------------------------------------------------------------ position fit
@@ -1046,13 +1039,6 @@ export function substitute(live: LiveMatch, key: MatchSide, outId: string, inId:
   if (isKeeper(side, out) && lineOf(inn.pos) !== 'GK') return 'Only a goalkeeper can replace a goalkeeper.';
   doSub(live, key, out, inn, 'tactical');
   return null;
-}
-
-export function setLiveMentality(live: LiveMatch, key: MatchSide, mentality: Mentality): void {
-  const side = live[key];
-  if (side.mentality === mentality) return;
-  side.mentality = mentality;
-  addEvent(live, 'info', key, `${live.minute}' ${side.short} switch to a ${mentality} approach from the bench.`);
 }
 
 export { fitScore };

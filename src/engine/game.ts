@@ -1346,6 +1346,19 @@ function normaliseFormation(state: SaveState): void {
   }
 }
 
+/**
+ * V10 saves still carry the legacy `mentality` field from the removed Watch Match buttons. The UI
+ * no longer dispatches it, so any missing/unknown value normalises to BALANCED rather than failing.
+ */
+const LEGACY_MENTALITIES = new Set<string>(['DEFEND', 'BALANCED', 'ATTACK']);
+
+function normaliseMentality(state: SaveState): void {
+  if (!LEGACY_MENTALITIES.has(state.mentality)) state.mentality = 'BALANCED';
+  for (const team of state.league.teams) {
+    if (!LEGACY_MENTALITIES.has(team.mentality)) team.mentality = 'BALANCED';
+  }
+}
+
 export function loadGame(): SaveState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
@@ -1376,6 +1389,7 @@ export function loadGame(): SaveState | null {
     normaliseAcademyPool(parsed);
     normaliseRetraining(parsed);
     normaliseFormation(parsed);
+    normaliseMentality(parsed);
     normaliseNationalities(parsed);
     normalisePendingDrama(parsed);
     normaliseBench(parsed);

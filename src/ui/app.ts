@@ -6,7 +6,6 @@ import type {
   LiveSide,
   MatchSide,
   MatchdaySession,
-  Mentality,
   Player,
   Pos,
   PostMatchInjury,
@@ -55,7 +54,6 @@ import {
   remapStartingXI,
   replaceBenchSeat,
   resolveXI,
-  setLiveMentality,
   slotOvr,
   matchdayProblems,
   xiSummary,
@@ -115,7 +113,7 @@ import { RETRAIN_COST, retrainTargets, startRetraining } from '../engine/retrain
 import { POS_ORDER, academySigningFee, academyWage, calcOvr, presidentBriefing } from '../engine/generator';
 import { RNG, mixSeed } from '../engine/rng';
 import { autoResolvePendingTrainingInjury, currentDrama, resolveDrama } from '../engine/drama';
-import { renderMatchView } from './matchView';
+import { relegationRanks, renderMatchView } from './matchView';
 import { boothLines, routineBoothLine, type BoothLine } from './cams';
 
 type TabKey = 'overview' | 'squad' | 'league' | 'transfers' | 'training';
@@ -173,8 +171,6 @@ type DialogState =
 interface Ui {
   tab: TabKey;
   session: MatchdaySession | null;
-  paused: boolean;
-  speed: 1 | 3;
   dialog: DialogState | null;
   filter: TransferFilter;
   /** Wanted-list row highlighted after jumping from a rival rumour. */
@@ -193,6 +189,14 @@ interface Ui {
   booth: BoothLine | null;
   boothAt: number;
   boothBucket: number;
+  /** Rival scoreline signatures from the last tick, keyed by session.live index. */
+  tickerLast: string[];
+  /** Timestamp (ms) of the latest rival score change per session.live index (Teletext flash). */
+  tickerFlashAt: Record<number, number>;
+  /** Live 14-20 ranks from the previous tick, keyed by club id (climb/drop detection). */
+  relegRanks: Record<string, number>;
+  /** Clubs that climbed or dropped in the 14-20 table on the latest tick. */
+  relegMoves: Record<string, 'up' | 'down'>;
   flash: string;
   muted: boolean;
   crt: boolean;
@@ -234,8 +238,6 @@ function freshUi(): Ui {
   return {
     tab: 'overview',
     session: null,
-    paused: false,
-    speed: 1,
     dialog: null,
     filter: { pos: 'ALL', mode: 'ALL', maxFee: null, hideOverBudget: false, sort: 'ovr', dir: 'desc', tacticOnly: false, listedOnly: false },
     targetId: null,
@@ -247,6 +249,10 @@ function freshUi(): Ui {
     booth: null,
     boothAt: 0,
     boothBucket: 0,
+    tickerLast: [],
+    tickerFlashAt: {},
+    relegRanks: {},
+    relegMoves: {},
     flash: '',
     muted: false,
     crt: loadCrtPref(),
@@ -324,7 +330,7 @@ function render(): void {
         <button data-action="mute">${ui.muted ? 'UNMUTE' : 'MUTE'}</button>
         <button data-action="new-run-dialog">NEW RUN</button>
       </div>
-      <div class="tabs">${tabsHtml()}</div>
+      <div class="tabs" id="tabs">${tabsHtml()}</div>
       <div class="content" id="content">${contentHtml()}</div>
       <div class="statusbar">${statusBarHtml()}</div>
     </div>${dlg}${ui.crt ? crtOverlayHtml() : ''}`;
@@ -348,8 +354,10 @@ function crtOverlayHtml(): string {
 
 function renderContentOnly(): void {
   const el = document.getElementById('content');
-  if (!el) return;
-  el.innerHTML = contentHtml();
+  if (el) el.innerHTML = contentHtml();
+  // Refresh the tab strip too so the Overview tab unlocks the moment the match hits FT.
+  const tabsEl = document.getElementById('tabs');
+  if (tabsEl) tabsEl.innerHTML = tabsHtml();
   scrollCommentary();
 }
 
@@ -366,10 +374,12 @@ function tabsHtml(): string {
     { key: 'transfers', label: 'Transfers' },
     { key: 'training', label: 'Training Camp' },
   ];
-  const locked = ui.session !== null ? 'disabled' : '';
+  // Mid-match every tab is locked; at FT only Overview unlocks so the manager can leave the broadcast.
+  const sessionFinished = ui.session !== null && ui.session.live[ui.session.playerIndex].finished;
   return tabs
     .map((t) => {
       const badge = t.key === 'transfers' && state.offers.length > 0 ? ` <span class="tab-badge">(${state.offers.length})</span>` : '';
+      const locked = ui.session !== null && !(sessionFinished && t.key === 'overview') ? 'disabled' : '';
       const active = ui.tab === t.key && !ui.session ? ' active' : '';
       return `<button class="tab${active}" data-action="tab:${t.key}" ${locked}>${t.label}${badge}</button>`;
     })
@@ -393,13 +403,23 @@ function statusBarHtml(): string {
   ].join('');
 }
 
+/** Duration of the single Teletext blink after a rival score change. */
+const TICKER_FLASH_MS = 900;
+
 function contentHtml(): string {
   if (ui.session) {
+    const now = Date.now();
+    const tickerFlash: Record<number, number> = {};
+    for (const key of Object.keys(ui.tickerFlashAt)) {
+      const idx = Number(key);
+      const elapsed = now - ui.tickerFlashAt[idx];
+      if (elapsed < TICKER_FLASH_MS) tickerFlash[idx] = elapsed;
+    }
     return renderMatchView(state, ui.session, {
-      paused: ui.paused,
-      speed: ui.speed,
       flash: ui.flash,
       booth: ui.booth ?? undefined,
+      tickerFlash,
+      relegMoves: ui.relegMoves,
     });
   }
   switch (ui.tab) {
@@ -2266,11 +2286,6 @@ function handleChange(rawKey: string, value: string): void {
       render();
       return;
     }
-    case 'mental':
-      state.mentality = value as Mentality;
-      persist();
-      render();
-      return;
     case 'f-pos':
       ui.filter.pos = value as Pos | 'ALL';
       render();
@@ -2333,7 +2348,13 @@ function handleAction(action: string): void {
 
   switch (head) {
     case 'tab':
-      if (ui.session) return;
+      if (ui.session) {
+        // At FT the Overview tab is unlocked and advances the matchday through the normal flow.
+        if (arg !== 'overview' || !ui.session.live[ui.session.playerIndex].finished) return;
+        ui.tab = 'overview';
+        continueAfterMatch();
+        return;
+      }
       ui.tab = arg as TabKey;
       if (ui.tab === 'training') ui.trainingVisited = true;
       ui.selSlot = null;
@@ -2629,37 +2650,6 @@ function handleAction(action: string): void {
       return;
     case 'sim-season':
       simulateSeasonEnd();
-      return;
-    case 'm-pause':
-      ui.paused = !ui.paused;
-      ui.flash = '';
-      render();
-      scheduleTick();
-      return;
-    case 'm-speed':
-      ui.speed = arg === '3' ? 3 : 1;
-      ui.paused = false;
-      render();
-      scheduleTick();
-      return;
-    case 'm-skip':
-      if (ui.session) {
-        clearTick();
-        tickSession(ui.session, 200);
-        ui.flash = '';
-        refreshBoothNow();
-        renderContentOnly();
-      }
-      return;
-    case 'm-mental':
-      if (ui.session) {
-        const live = playerLive();
-        setLiveMentality(live, playerSideKey(live), arg as Mentality);
-        renderContentOnly();
-      }
-      return;
-    case 'm-continue':
-      continueAfterMatch();
       return;
     case 'train-inc':
       allocateTeamPoints(state, arg as TeamFocus, 1);
@@ -3407,13 +3397,15 @@ function startWatch(): void {
   if (state.verdict) return;
   if (xiBlocked(currentClub(state))) return;
   ui.session = beginMatchday(state, false);
-  ui.paused = false;
-  ui.speed = 1;
   ui.selSlot = null;
   ui.flash = '';
   ui.booth = null;
   ui.boothAt = 0;
   ui.boothBucket = 0;
+  ui.tickerLast = ui.session.live.map((m) => `${m.home.score}-${m.away.score}`);
+  ui.tickerFlashAt = {};
+  ui.relegRanks = relegationRanks(state, ui.session);
+  ui.relegMoves = {};
   const live = ui.session.live[ui.session.playerIndex];
   const sides = sidesOf(live);
   ui.booth = boothLines(live, sides.player, sides.opp);
@@ -3432,20 +3424,6 @@ function sidesOf(live: LiveMatch): { player: LiveSide; opp: LiveSide; key: Match
   return { player: live.away, opp: live.home, key: 'away' };
 }
 
-function playerSideKey(live: LiveMatch): MatchSide {
-  return sidesOf(live).key;
-}
-
-/** Fully read the match state (used after instant-skip / final whistle). */
-function refreshBoothNow(): void {
-  if (!ui.session) return;
-  const live = playerLive();
-  const sides = sidesOf(live);
-  ui.booth = boothLines(live, sides.player, sides.opp);
-  ui.boothAt = Date.now();
-  ui.boothBucket = Math.floor(live.minute / 10);
-}
-
 const BOOTH_HOLD_MS_1X = 2200;
 const MAJOR_EVENT_KINDS = new Set(['goal', 'red', 'injury', 'pen', 'whistle']);
 
@@ -3456,6 +3434,8 @@ function continueAfterMatch(): void {
   ui.session = null;
   ui.booth = null;
   ui.flash = '';
+  ui.relegRanks = {};
+  ui.relegMoves = {};
   ui.selSlot = null;
   ui.benchSel = null;
   ui.assistLog = [];
@@ -3497,10 +3477,9 @@ function beep(freq: number, dur: number): void {
 
 function scheduleTick(): void {
   clearTick();
-  if (!ui.session || ui.paused) return;
+  if (!ui.session) return;
   const live = ui.session.live[ui.session.playerIndex];
   if (live.finished) return;
-  const delay = ui.speed === 3 ? 70 : 280;
   ui.timer = window.setTimeout(() => {
     ui.timer = null;
     if (!ui.session) return;
@@ -3510,10 +3489,31 @@ function scheduleTick(): void {
     const fresh = now.events.slice(before);
     const scored = fresh.some((e) => e.kind === 'goal');
     if (scored) beep(880, 0.18);
+    // Rival score changes trigger a single Teletext pulse; the final whistle clears all flashes.
+    ui.session.live.forEach((m, i) => {
+      const sig = `${m.home.score}-${m.away.score}`;
+      if (ui.tickerLast[i] !== undefined && ui.tickerLast[i] !== sig) ui.tickerFlashAt[i] = Date.now();
+      ui.tickerLast[i] = sig;
+    });
+    if (now.finished) {
+      ui.tickerFlashAt = {};
+      ui.relegMoves = {};
+    } else {
+      // Track 14-20 table climbs/drops between ticks for the Teletext movement cues.
+      const ranks = relegationRanks(state, ui.session);
+      const moves: Record<string, 'up' | 'down'> = {};
+      for (const [id, place] of Object.entries(ranks)) {
+        const prev = ui.relegRanks[id];
+        if (prev === undefined) continue;
+        if (place < prev) moves[id] = 'up';
+        else if (place > prev) moves[id] = 'down';
+      }
+      ui.relegRanks = ranks;
+      ui.relegMoves = moves;
+    }
     const sides = sidesOf(now);
     const major = fresh.some((e) => MAJOR_EVENT_KINDS.has(e.kind));
-    const holdMs = ui.speed === 3 ? BOOTH_HOLD_MS_1X / 3 : BOOTH_HOLD_MS_1X;
-    const held = Date.now() - ui.boothAt >= holdMs;
+    const held = Date.now() - ui.boothAt >= BOOTH_HOLD_MS_1X;
     const bucket = Math.floor(now.minute / 10);
     if (major || now.finished) {
       // Goals, reds, injuries, penalties and the whistle interrupt immediately.
@@ -3528,7 +3528,7 @@ function scheduleTick(): void {
     }
     renderContentOnly();
     if (!now.finished) scheduleTick();
-  }, delay);
+  }, 280);
 }
 
 

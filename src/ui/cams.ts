@@ -1,7 +1,20 @@
 import type { FansMood, LiveMatch, LiveSide } from '../engine/types';
 
-/** Manager cam: 1 = winning big (ecstatic) ... 5 = losing 4+ (apocalyptic). */
-export function camTier(diff: number, isHome: boolean, preMood: FansMood): number {
+/** Match context that softens or overrides the live-scoreline cam tiers. */
+export interface CamContext {
+  /** Full time has been blown — reactions switch from touchline panic to verdict mood. */
+  finished?: boolean;
+  /** Club is already mathematically safe from relegation. */
+  safe?: boolean;
+}
+
+/**
+ * Manager cam: 1 = winning big (ecstatic) ... 5 = losing 4+ (apocalyptic).
+ * 6 = relaxed FT win smile, 7 = worried-but-safe loss (no touchline panic).
+ */
+export function camTier(diff: number, isHome: boolean, preMood: FansMood, ctx: CamContext = {}): number {
+  if (ctx.finished && diff > 0) return 6;
+  if (ctx.safe && diff < 0) return 7;
   let tier: number;
   if (diff >= 2) tier = 1;
   else if (diff === 1) tier = 2;
@@ -14,9 +27,11 @@ export function camTier(diff: number, isHome: boolean, preMood: FansMood): numbe
 
 /**
  * Supporter cam blends Fans Mood with the live scoreline:
- * 1 = limbs everywhere, 2 = hopeful and loud, 3 = murmurs, 4 = boos, 5 = torches out.
+ * 1 = limbs everywhere, 2 = hopeful and loud, 3 = murmurs, 4 = boos, 5 = torches out,
+ * 6 = sad but supportive (trailing while already mathematically safe).
  */
-export function supporterTier(diff: number, preMood: FansMood): number {
+export function supporterTier(diff: number, preMood: FansMood, safe = false): number {
+  if (safe && diff < 0) return 6;
   let base: number;
   if (diff >= 2) base = 1;
   else if (diff === 1) base = 2;
@@ -48,6 +63,7 @@ export const SUPPORTER_CAPTIONS = [
   'MURMURS AND FOLDED ARMS',
   'BOOS ECHOING',
   'TORCHES OUT — SACK THE BOARD!',
+  'SAD BUT SUPPORTIVE',
 ];
 
 export const MANAGER_CAPTIONS = [
@@ -56,6 +72,8 @@ export const MANAGER_CAPTIONS = [
   'OH GOD NO',
   'WHO TAUGHT YOU TO MARK?',
   'CALL AN AMBULANCE',
+  'AURA',
+  'DISAPPOINTED, NOT SCARED',
 ];
 
 type FanPose = 'up' | 'clap' | 'fold' | 'back' | 'torch' | 'fork';
@@ -183,18 +201,72 @@ export function supportersCamSvg(tier: number): string {
       terraceRow(84, 9, () => 'back', 'sway') +
       '<text x="22" y="42" fill="#ffd0d0" font-size="8" font-family="Courier New, monospace">boo</text>' +
       '<text x="118" y="42" fill="#ffd0d0" font-size="8" font-family="Courier New, monospace">boo</text>';
-  } else {
+  } else if (tier === 5) {
     inner =
       '<rect class="torch-glow" x="0" y="22" width="160" height="78" fill="#ff6000" opacity="0.24"/>' +
       bannerSvg(22, 2, 116, 'SACK THE BOARD!', '#000000', '#ffd000', 10) +
       terraceRow(52, 9, (i) => (i % 2 === 0 ? 'torch' : 'fork'), 'sway') +
       terraceRow(68, 10, (i) => (i % 3 === 0 ? 'fork' : 'torch'), 'sway') +
       terraceRow(84, 9, (i) => (i % 2 === 0 ? 'torch' : 'fork'), 'sway');
+  } else {
+    // Sad but supportive: already safe, so no torches — just quiet faith.
+    inner =
+      bannerSvg(30, 6, 100, 'STILL WITH YOU', '#dfdfdf', '#000080', 8) +
+      terraceRow(52, 9, (i) => (i % 3 === 0 ? 'clap' : 'fold'), null) +
+      terraceRow(68, 10, (i) => (i % 4 === 0 ? 'clap' : 'fold'), null) +
+      terraceRow(84, 9, () => 'fold', null) +
+      '<text x="18" y="42" fill="#ffd0d0" font-size="8" font-family="Courier New, monospace">safe now</text>' +
+      '<text x="118" y="42" fill="#ffd0d0" font-size="8" font-family="Courier New, monospace">chin up</text>';
   }
   return `<svg class="cam-svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">${STAND_BG}${inner}</svg>`;
 }
 
-const DUGOUT_BG = '<rect width="160" height="100" fill="#0e2a0e"/><rect y="78" width="160" height="22" fill="#173d17"/><rect x="12" y="16" width="136" height="5" fill="#1f4d1f"/>';
+/** Bench seat in the dugout: backrest, cushion, two legs. */
+function dugoutSeat(x: number, y: number): string {
+  return (
+    `<rect x="${x}" y="${y}" width="24" height="6" fill="#0a3a6a" stroke="#000" stroke-width="0.8"/>` +
+    `<rect x="${x}" y="${y + 7}" width="24" height="4" fill="#0d4a82" stroke="#000" stroke-width="0.8"/>` +
+    `<rect x="${x + 2}" y="${y + 11}" width="2" height="8" fill="#6a6a6a"/>` +
+    `<rect x="${x + 20}" y="${y + 11}" width="2" height="8" fill="#6a6a6a"/>`
+  );
+}
+
+/** Dugout backdrop: floodlit stadium horizon, mown pitch, then bench seats behind the gaffer. */
+const DUGOUT_BG =
+  '<rect width="160" height="100" fill="#101c30"/>' +
+  // floodlights over the far stand
+  '<rect x="22" y="2" width="2" height="8" fill="#808080"/><circle cx="23" cy="2" r="2.6" fill="#fff6b0"/>' +
+  '<rect x="136" y="2" width="2" height="8" fill="#808080"/><circle cx="137" cy="2" r="2.6" fill="#fff6b0"/>' +
+  // distant stand silhouette with tiny crowd speckle
+  '<rect x="0" y="10" width="160" height="16" fill="#1c2b47"/>' +
+  '<rect x="0" y="10" width="160" height="2" fill="#2c4166"/>' +
+  '<rect x="6" y="14" width="4" height="2" fill="#3a4f76"/><rect x="18" y="15" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="30" y="13" width="4" height="2" fill="#3a4f76"/><rect x="44" y="16" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="112" y="14" width="4" height="2" fill="#3a4f76"/><rect x="126" y="16" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="138" y="13" width="4" height="2" fill="#3a4f76"/><rect x="150" y="15" width="4" height="2" fill="#3a4f76"/>' +
+  // advertising hoardings
+  '<rect x="0" y="26" width="160" height="5" fill="#c0c0c0"/>' +
+  '<rect x="10" y="27" width="22" height="3" fill="#000080"/><rect x="66" y="27" width="26" height="3" fill="#c00000"/>' +
+  '<rect x="126" y="27" width="22" height="3" fill="#006000"/>' +
+  // pitch with mowing stripes and the touchline
+  '<rect x="0" y="31" width="160" height="37" fill="#1e5a1e"/>' +
+  '<rect x="0" y="37" width="160" height="6" fill="#226322"/>' +
+  '<rect x="0" y="49" width="160" height="6" fill="#226322"/>' +
+  '<rect x="0" y="61" width="160" height="7" fill="#226322"/>' +
+  '<rect x="0" y="31" width="160" height="1.5" fill="#e8f0e8" opacity="0.75"/>' +
+  '<rect x="40" y="31" width="1" height="37" fill="#e8f0e8" opacity="0.4"/>' +
+  // dugout roof beam, back wall, floor
+  '<rect x="0" y="66" width="160" height="4" fill="#9a9a9a"/>' +
+  '<rect x="0" y="70" width="160" height="2" fill="#5a5a5a"/>' +
+  '<rect x="0" y="72" width="160" height="28" fill="#1d1d26"/>' +
+  '<rect x="0" y="96" width="160" height="4" fill="#14141a"/>' +
+  // bench seats either side of the manager
+  dugoutSeat(2, 76) +
+  dugoutSeat(28, 76) +
+  dugoutSeat(108, 76) +
+  dugoutSeat(134, 76) +
+  '<rect x="0" y="72" width="3" height="28" fill="#6a6a6a"/>' +
+  '<rect x="157" y="72" width="3" height="28" fill="#6a6a6a"/>';
 const SUIT = '<rect x="58" y="60" width="44" height="40" fill="#2a2a3c" stroke="#000" stroke-width="1"/><rect x="73" y="60" width="14" height="40" fill="#e8e8e8" stroke="#000" stroke-width="1"/>';
 const HAIR = '<path d="M63 36 Q80 16 97 36 L97 30 Q80 10 63 30 Z" fill="#3a2a1a"/>';
 
@@ -245,6 +317,33 @@ export function managerCamSvg(tier: number): string {
       '<line x1="24" y1="34" x2="12" y2="26" stroke="#ffffff" stroke-width="2"/>' +
       '<line x1="138" y1="40" x2="150" y2="36" stroke="#ffffff" stroke-width="2"/>' +
       '<line x1="136" y1="34" x2="148" y2="26" stroke="#ffffff" stroke-width="2"/>';
+  } else if (tier === 6) {
+    // Full-time win: relaxed, smiling, aura radiating.
+    inner =
+      '<circle cx="80" cy="42" r="26" fill="#ffff00" opacity="0.16"/>' +
+      '<line x1="56" y1="22" x2="48" y2="14" stroke="#ffff00" stroke-width="2"/>' +
+      '<line x1="104" y1="22" x2="112" y2="14" stroke="#ffff00" stroke-width="2"/>' +
+      '<line x1="56" y1="62" x2="46" y2="66" stroke="#ffff00" stroke-width="2"/>' +
+      '<line x1="104" y1="62" x2="114" y2="66" stroke="#ffff00" stroke-width="2"/>' +
+      SUIT +
+      '<circle cx="80" cy="42" r="17" fill="#f0c090" stroke="#000" stroke-width="1.5"/>' + HAIR +
+      '<path d="M70 39 Q73 35 76 39" stroke="#000" stroke-width="2.2" fill="none"/>' +
+      '<path d="M84 39 Q87 35 90 39" stroke="#000" stroke-width="2.2" fill="none"/>' +
+      '<path d="M69 49 Q80 60 91 49" stroke="#000" stroke-width="2.5" fill="none"/>' +
+      '<path d="M60 70 L64 88" stroke="#2a2a3c" stroke-width="8"/>' +
+      '<path d="M100 70 L96 88" stroke="#2a2a3c" stroke-width="8"/>';
+  } else if (tier === 7) {
+    // Trailing but mathematically safe: worried and disappointed, not screaming.
+    inner =
+      SUIT +
+      '<circle cx="80" cy="42" r="17" fill="#f0c090" stroke="#000" stroke-width="1.5"/>' + HAIR +
+      '<circle cx="73" cy="40" r="2.4" fill="#000"/><circle cx="87" cy="40" r="2.4" fill="#000"/>' +
+      '<path d="M66 35 L77 31" stroke="#000" stroke-width="2.2"/>' +
+      '<path d="M94 35 L83 31" stroke="#000" stroke-width="2.2"/>' +
+      '<path d="M70 55 Q80 49 90 55" stroke="#000" stroke-width="2.4" fill="none"/>' +
+      '<path d="M58 62 L61 86" stroke="#2a2a3c" stroke-width="8"/>' +
+      '<path d="M102 62 L99 86" stroke="#2a2a3c" stroke-width="8"/>' +
+      '<path d="M104 28 q3 4 0 8 q-3 -4 0 -8" fill="#60c0ff"/>';
   } else {
     inner =
       '<rect width="160" height="100" fill="#000000" opacity="0.3"/>' +
@@ -262,6 +361,147 @@ export function managerCamSvg(tier: number): string {
   }
   return `<svg class="cam-svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">${DUGOUT_BG}${inner}</svg>`;
 }
+
+// ---------------------------------------------------------------- mascot cam
+
+export type MascotPose = 'dance' | 'cheer' | 'nervous' | 'facepalm';
+
+/** Score differential (player - opponent) picks the Dino mascot pose. */
+export function mascotPose(diff: number): MascotPose {
+  if (diff > 0) return 'dance';
+  if (diff === 0) return 'cheer';
+  if (diff === -1) return 'nervous';
+  return 'facepalm';
+}
+
+export const MASCOT_CAPTIONS: Record<MascotPose, string> = {
+  dance: 'DINO IS DANCING',
+  cheer: 'RALLY THE CROWD',
+  nervous: 'NERVOUS PACE',
+  facepalm: 'DINO FACEPALM',
+};
+
+const DINO_BG =
+  '<rect width="160" height="100" fill="#12203a"/>' +
+  '<circle cx="24" cy="6" r="2.6" fill="#fff6b0"/><circle cx="136" cy="6" r="2.6" fill="#fff6b0"/>' +
+  '<rect x="0" y="10" width="160" height="16" fill="#1c2b47"/>' +
+  '<rect x="6" y="14" width="4" height="2" fill="#3a4f76"/><rect x="22" y="16" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="40" y="14" width="4" height="2" fill="#3a4f76"/><rect x="112" y="15" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="132" y="14" width="4" height="2" fill="#3a4f76"/><rect x="148" y="16" width="4" height="2" fill="#3a4f76"/>' +
+  '<rect x="0" y="26" width="160" height="5" fill="#c0c0c0"/>' +
+  '<rect x="8" y="27" width="24" height="3" fill="#000080"/><rect x="62" y="27" width="30" height="3" fill="#c00000"/>' +
+  '<rect x="124" y="27" width="24" height="3" fill="#006000"/>' +
+  '<rect x="0" y="31" width="160" height="69" fill="#1e5a1e"/>' +
+  '<rect x="0" y="45" width="160" height="10" fill="#226322"/>' +
+  '<rect x="0" y="70" width="160" height="10" fill="#226322"/>' +
+  '<rect x="0" y="31" width="160" height="1.5" fill="#e8f0e8" opacity="0.75"/>';
+
+const DINO_GREEN = '#3fa34a';
+const DINO_DARK = '#2c7434';
+const DINO_BELLY = '#cfe8a0';
+const DINO_SHADOW = '<ellipse cx="80" cy="95" rx="26" ry="3.5" fill="#000000" opacity="0.28"/>';
+
+/** Blocky Dino torso, belly, tail and dorsal spikes. */
+function dinoTorso(): string {
+  return (
+    `<path d="M66 64 Q46 60 36 74 Q48 76 54 82 Q62 78 68 80 Z" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+    '<path d="M70 50 L66 42 L74 48 Z" fill="#f0c000" stroke="#000" stroke-width="0.7"/>' +
+    '<path d="M87 48 L93 40 L96 49 Z" fill="#f0c000" stroke="#000" stroke-width="0.7"/>' +
+    `<rect x="64" y="46" width="32" height="38" fill="${DINO_GREEN}" stroke="#000" stroke-width="1.2"/>` +
+    `<rect x="73" y="56" width="14" height="26" fill="${DINO_BELLY}"/>`
+  );
+}
+
+/** Blocky Dino head with a pose-specific mouth and eye. */
+function dinoHead(mouth: string, eye: string): string {
+  return (
+    `<rect x="70" y="22" width="24" height="24" fill="${DINO_GREEN}" stroke="#000" stroke-width="1.2"/>` +
+    `<rect x="86" y="32" width="18" height="12" fill="${DINO_GREEN}" stroke="#000" stroke-width="1.2"/>` +
+    '<rect x="93" y="35" width="2" height="2" fill="#000"/>' +
+    eye +
+    mouth
+  );
+}
+
+const DINO_EYE =
+  '<rect x="77" y="26" width="7" height="7" fill="#ffffff" stroke="#000" stroke-width="0.8"/><rect x="79" y="28" width="3" height="3" fill="#000"/>';
+const DINO_SMILE = '<rect x="88" y="41" width="14" height="2" fill="#000"/>';
+const DINO_OPEN =
+  '<rect x="88" y="39" width="14" height="6" fill="#300000" stroke="#000" stroke-width="1"/><rect x="88" y="39" width="14" height="2" fill="#ffffff"/>';
+const DINO_WAVY = '<path d="M88 42 q3 -3 6 0 q3 3 6 0" stroke="#000" stroke-width="1.6" fill="none"/>';
+
+function dinoLegs(): string {
+  return (
+    `<rect x="67" y="84" width="9" height="10" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>` +
+    `<rect x="84" y="84" width="9" height="10" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>` +
+    `<rect x="64" y="92" width="14" height="4" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>` +
+    `<rect x="82" y="92" width="14" height="4" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>`
+  );
+}
+
+
+export function mascotCamSvg(pose: MascotPose): string {
+  let inner = '';
+  if (pose === 'dance') {
+    // Winning: full dance routine, arms up and music in the air.
+    inner =
+      DINO_SHADOW +
+      '<g class="mascot-dance">' +
+      dinoTorso() +
+      dinoLegs() +
+      `<path d="M64 54 L50 40" stroke="${DINO_GREEN}" stroke-width="7"/>` +
+      `<rect x="44" y="32" width="9" height="9" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      `<path d="M96 54 L110 40" stroke="${DINO_GREEN}" stroke-width="7"/>` +
+      `<rect x="106" y="32" width="9" height="9" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      dinoHead(DINO_SMILE, DINO_EYE) +
+      '</g>' +
+      '<text class="mascot-note" x="16" y="34" font-size="12" fill="#ffff00" font-family="Courier New, monospace">&#9835;</text>' +
+      '<text class="mascot-note" x="130" y="28" font-size="12" fill="#00ffff" font-family="Courier New, monospace">&#9834;</text>';
+  } else if (pose === 'cheer') {
+    // Drawing: rallying the crowd, both arms up.
+    inner =
+      DINO_SHADOW +
+      '<g class="mascot-cheer">' +
+      dinoTorso() +
+      dinoLegs() +
+      `<path d="M64 52 L48 46" stroke="${DINO_GREEN}" stroke-width="7"/>` +
+      `<rect x="40" y="38" width="9" height="9" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      `<path d="M96 52 L112 46" stroke="${DINO_GREEN}" stroke-width="7"/>` +
+      `<rect x="111" y="38" width="9" height="9" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      dinoHead(DINO_OPEN, DINO_EYE) +
+      '</g>' +
+      '<line x1="30" y1="30" x2="22" y2="24" stroke="#ffff00" stroke-width="2"/>' +
+      '<line x1="130" y1="30" x2="138" y2="24" stroke="#ffff00" stroke-width="2"/>';
+  } else if (pose === 'nervous') {
+    // Losing by one: pacing the touchline, hands wrung, sweat on the brow.
+    inner =
+      DINO_SHADOW +
+      '<g class="mascot-pace">' +
+      dinoTorso() +
+      dinoLegs() +
+      `<path d="M64 60 L74 70" stroke="${DINO_GREEN}" stroke-width="6"/>` +
+      `<path d="M96 60 L86 70" stroke="${DINO_GREEN}" stroke-width="6"/>` +
+      `<rect x="71" y="68" width="18" height="8" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      dinoHead(DINO_WAVY, DINO_EYE) +
+      '</g>' +
+      '<path class="mascot-sweat" d="M104 22 q4 6 0 9 q-4 -3 0 -9" fill="#60c0ff"/>';
+  } else {
+    // Losing by two or more: sat on the turf, face in hand.
+    inner =
+      DINO_SHADOW +
+      `<rect x="84" y="84" width="20" height="9" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>` +
+      `<rect x="102" y="80" width="10" height="13" fill="${DINO_DARK}" stroke="#000" stroke-width="1"/>` +
+      '<g class="mascot-facepalm" transform="translate(0,10)">' +
+      dinoTorso() +
+      `<path d="M64 58 L56 42 L72 34" stroke="${DINO_GREEN}" stroke-width="7" fill="none"/>` +
+      dinoHead(DINO_SMILE, DINO_EYE) +
+      `<rect x="74" y="24" width="15" height="13" fill="${DINO_GREEN}" stroke="#000" stroke-width="1"/>` +
+      '</g>' +
+      '<text x="102" y="24" fill="#ffffff" font-size="10" font-family="Courier New, monospace">...</text>';
+  }
+  return `<svg class="cam-svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">${DINO_BG}${inner}</svg>`;
+}
+
 
 // ---------------------------------------------------------------- commentary booth
 
@@ -303,9 +543,7 @@ export function colorHeadSvg(): string {
     <path d="M48 86 L60 99 L72 86 L66 82 L60 92 L54 82 Z" fill="#f0e0b0" stroke="#000" stroke-width="1"/>
     <rect x="52" y="72" width="16" height="16" fill="#d99a70" stroke="#000" stroke-width="1"/>
     <ellipse cx="60" cy="50" rx="25" ry="27" fill="#e8a878" stroke="#000" stroke-width="1.5"/>
-    <path d="M35 46 Q32 70 40 78 L40 50 Z" fill="#5a4030" stroke="#000" stroke-width="1"/>
-    <path d="M85 46 Q88 70 80 78 L80 50 Z" fill="#5a4030" stroke="#000" stroke-width="1"/>
-    <path d="M42 28 Q60 20 78 28 Q60 31 42 28 Z" fill="#5a4030"/>
+    <path d="M40 34 Q60 24 80 34" stroke="#d99a70" stroke-width="2" fill="none" opacity="0.5"/>
     <circle cx="49" cy="46" r="3" fill="#000"/>
     <circle cx="71" cy="46" r="3" fill="#000"/>
     <path d="M40 38 L56 42" stroke="#000" stroke-width="2.4"/>

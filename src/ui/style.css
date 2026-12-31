@@ -364,10 +364,13 @@ input[type='number'] {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  height: 100%;
+  min-height: 0;
 }
 
 .match-head {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   background: #000080;
@@ -412,14 +415,19 @@ input[type='number'] {
 
 .match-grid {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 260px;
+  grid-template-columns: 240px minmax(0, 1fr) 230px;
   gap: 8px;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 
 .cam-col {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .cam-label {
@@ -455,13 +463,18 @@ input[type='number'] {
 .center-col {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
+  min-height: 0;
 }
 
 /* ------------------------------------------------------------ commentary booth */
 
-.booth {
+.cabin {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
   background: #c0c0c0;
   padding: 4px;
   box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
@@ -469,6 +482,7 @@ input[type='number'] {
 
 .booth-bar {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   background: #000080;
@@ -487,21 +501,51 @@ input[type='number'] {
   font-size: 10px;
 }
 
-.booth-grid {
+/* One container: narrow 4-row speaker stack left, minute-by-minute feed right. */
+.booth-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 6px;
+  flex: 1;
+  min-height: 0;
 }
 
-.talking {
+.booth-split .booth-bar {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+.booth-split .cabin {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: start;
+}
+
+.booth-split .commentary {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+}
+
+.cabin-stack {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  min-height: 0;
+}
+
+.avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
+  min-height: 0;
 }
 
 .bubble {
   position: relative;
+  min-width: 0;
   min-height: 54px;
   background: #ffffff;
   color: #000000;
@@ -526,9 +570,8 @@ input[type='number'] {
 }
 
 .head-frame {
-  width: 210px;
-  max-width: 100%;
-  margin: 0 auto;
+  width: 96px;
+  flex: none;
   background: #000000;
   padding: 2px;
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
@@ -538,19 +581,6 @@ input[type='number'] {
   display: block;
   width: 100%;
   height: auto;
-}
-
-.talking-name {
-  width: 210px;
-  max-width: 100%;
-  margin: 0 auto;
-  font-size: 10px;
-  font-weight: bold;
-  letter-spacing: 1px;
-  background: #c0c0c0;
-  text-align: center;
-  padding: 2px;
-  box-shadow: inset 1px 1px #ffffff, inset -1px -1px #808080;
 }
 
 .tv-mouth {
@@ -568,14 +598,9 @@ input[type='number'] {
   }
 }
 
-.match-mid {
-  display: flex;
-  gap: 6px;
-}
-
 .commentary {
   flex: 1;
-  height: 150px;
+  min-height: 0;
   overflow-y: auto;
   background: #ffffff;
   padding: 4px;
@@ -614,42 +639,213 @@ input[type='number'] {
   padding-top: 2px;
 }
 
-.ticker {
-  width: 178px;
+.teletext-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-auto-rows: 1fr;
+  gap: 6px;
   flex: none;
-  height: 150px;
-  overflow-y: auto;
+  align-items: stretch;
+}
+
+.teletext-panel {
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   background: #000000;
-  color: #00ff00;
+  color: #ffffff;
   font-family: 'Courier New', monospace;
-  font-size: 11px;
-  padding: 4px;
+  font-size: 10px;
+  line-height: 14px;
   box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080;
 }
 
-.ticker-title {
+.ticker,
+.releg-panel {
+  width: 100%;
+  flex: none;
+}
+
+.teletext-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-auto-rows: 1fr;
+  overflow: hidden;
+}
+
+.ticker-list {
+  padding: 0;
+}
+
+.releg-body {
+  padding: 0;
+}
+
+.releg-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 34px 30px;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.releg-head {
+  background: #000080;
   color: #ffff00;
-  margin-bottom: 3px;
+  font-weight: bold;
+  border-bottom: 1px solid #00ffff;
+}
+
+.releg-head span {
+  color: #ffff00;
+}
+
+.releg-pos {
+  color: #00ffff;
+}
+
+.releg-club {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.releg-pts,
+.releg-gd {
+  text-align: right;
+}
+
+.releg-zone .releg-pos {
+  color: #ff5a5a;
+}
+
+/* Live rank movement cues: green = climbed, red = dropped. */
+.releg-up {
+  color: #00ff00;
+}
+
+.releg-down {
+  color: #ff5a5a;
+}
+
+.releg-me {
+  color: #ffff00;
+  font-weight: bold;
+}
+
+.ticker-head,
+.releg-bar {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  align-items: center;
+  height: 17px;
+  padding: 0 4px;
+  background: #000080;
+  color: #ffff00;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid #00ffff;
+}
+
+.ticker-title,
+.releg-title {
+  color: #ffff00;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+}
+
+.ticker-page,
+.releg-tag {
+  background: #ffff00;
+  color: #000080;
+  font-weight: bold;
+  padding: 0 3px;
+  line-height: 12px;
+}
+
+.ticker-sub,
+.releg-sub {
+  flex: none;
+  height: 15px;
+  line-height: 15px;
+  padding: 0 4px;
+  color: #00ffff;
+  border-bottom: 1px solid #404040;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .tick-row {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.tick-status {
+  width: 26px;
+  font-weight: bold;
+  font-size: 10px;
+}
+
+.tick-live {
+  color: #ffff00;
+}
+
+.tick-ht {
+  color: #00ffff;
+}
+
+.tick-ft {
+  color: #00ff00;
 }
 
 .tick-team {
-  width: 30px;
+  width: 28px;
 }
 
 .tick-score {
-  width: 32px;
+  width: 30px;
   text-align: center;
+  color: #ffffff;
 }
 
 .tick-min {
   color: #808080;
-  width: 28px;
+  width: 24px;
   text-align: right;
+}
+
+.tick-flash {
+  animation: tick-flash 0.9s steps(1) 1;
+}
+
+@keyframes tick-flash {
+  0%,
+  49% {
+    background: #ffff00;
+    color: #000000;
+  }
+  50%,
+  100% {
+    background: transparent;
+    color: #ffffff;
+  }
+}
+
+.tick-flash .tick-score,
+.tick-flash .tick-team,
+.tick-flash .tick-status,
+.tick-flash .tick-min {
+  color: inherit;
 }
 
 .ctrl-row {
@@ -675,33 +871,6 @@ input[type='number'] {
   background: #ffffcc;
   padding: 4px;
   font-weight: bold;
-}
-
-.fulltime {
-  padding: 10px;
-  text-align: center;
-  background: #ffffff;
-  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
-}
-
-.fulltime-title {
-  font-size: 16px;
-  font-weight: bold;
-  letter-spacing: 2px;
-}
-
-.fulltime-score {
-  font-size: 18px;
-  font-weight: bold;
-  margin: 6px 0 10px 0;
-}
-
-.res-win .fulltime-title {
-  color: #008000;
-}
-
-.res-loss .fulltime-title {
-  color: #c00000;
 }
 
 /* ------------------------------------------------------------ dialogs */
@@ -1332,7 +1501,13 @@ input[type='number'] {
   .fan-bounce,
   .fan-sway,
   .flame,
-  .torch-glow {
+  .torch-glow,
+  .mascot-dance,
+  .mascot-cheer,
+  .mascot-pace,
+  .mascot-note,
+  .mascot-sweat,
+  .tick-flash {
     animation: none;
   }
 }
@@ -1370,6 +1545,77 @@ input[type='number'] {
 .flame {
   animation: flicker 0.28s infinite alternate;
   transform-origin: center bottom;
+}
+
+.mascot-dance {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-dance 0.4s infinite alternate ease-in-out;
+}
+
+.mascot-cheer {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-cheer 0.34s infinite alternate ease-in-out;
+}
+
+.mascot-pace {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascot-pace 0.6s infinite alternate ease-in-out;
+}
+
+.mascot-note {
+  animation: mascot-note 0.5s infinite alternate;
+}
+
+.mascot-sweat {
+  animation: mascot-sweat 0.7s infinite alternate;
+}
+
+@keyframes mascot-dance {
+  from {
+    transform: rotate(-7deg) translateY(0);
+  }
+  to {
+    transform: rotate(7deg) translateY(-3px);
+  }
+}
+
+@keyframes mascot-cheer {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes mascot-pace {
+  from {
+    transform: translateX(-5px);
+  }
+  to {
+    transform: translateX(5px);
+  }
+}
+
+@keyframes mascot-note {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.4;
+  }
+}
+
+@keyframes mascot-sweat {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.35;
+  }
 }
 
 .torch-glow {
