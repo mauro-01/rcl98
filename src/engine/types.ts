@@ -382,6 +382,16 @@ export interface LiveSide {
   /** Fans-mood pressure applied to low-nerves players (only for the player's club). */
   pressure: number;
   played: Player[];
+  /** Player id -> exact minutes played this match (0-90), starters and substitutes alike. */
+  minutes: Record<string, number>;
+  /** Player ids already taken off this match; they never come back on. */
+  subbedOff: string[];
+  /** Player ids who came on as substitutes (never subbed off again in the same match). */
+  onAsSub: string[];
+  /** Seeded substitution window minutes for this side, strictly increasing. */
+  subPlan: number[];
+  /** Index of the next substitution window in `subPlan`. */
+  subPlanIndex: number;
 }
 
 export interface LiveMatch {

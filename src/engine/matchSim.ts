@@ -1,4 +1,4 @@
-import { RNG } from './rng';
+import { RNG, mixSeed } from './rng';
 import { arrowFor, lineOf } from './generator';
 import type { FansMood, Formation, FormArrow, LiveMatch, LiveSide, MatchEventKind, MatchSide, Mentality, Player, Pos, PosLine, PostMatchInjury, Team } from './types';
 
@@ -600,6 +600,28 @@ function expectedGoals(att: Strength, def: Strength, homeBoost: number): number 
   return clamp(BASE_GOALS * Math.exp(edge / 18) * homeBoost, 0.12, 4.5);
 }
 
+/** Three realistic second-half substitution windows: one sub per window. */
+const SUB_WINDOWS: readonly [number, number][] = [
+  [55, 63],
+  [65, 74],
+  [75, 84],
+];
+/** Minimum gap between a side's substitution minutes. */
+const SUB_GAP = 5;
+
+/** Seeded staggered substitution minutes for one side, strictly increasing and >= SUB_GAP apart. */
+export function rollSubPlan(rng: RNG): number[] {
+  const plan: number[] = [];
+  let prev = 0;
+  for (const [lo, hi] of SUB_WINDOWS) {
+    const from = Math.max(lo, prev + SUB_GAP);
+    const m = rng.int(from, hi);
+    plan.push(m);
+    prev = m;
+  }
+  return plan;
+}
+
 export interface LiveMatchOpts {
   playerClubId: string | null;
   fansMood: number;
@@ -616,7 +638,7 @@ export function createLiveMatch(home: Team, away: Team, opts: LiveMatchOpts, see
   const homePick = pickFor(home);
   const awayPick = pickFor(away);
   const pressureFor = (teamId: string): number => (opts.playerClubId === teamId ? Math.max(0, (45 - opts.fansMood) / 4) : 0);
-  const mkSide = (team: Team, picked: ResolvedXI): LiveSide => ({
+  const mkSide = (team: Team, picked: ResolvedXI, planSeed: number): LiveSide => ({
     teamId: team.id,
     short: team.short,
     formation: team.formation,
@@ -629,12 +651,17 @@ export function createLiveMatch(home: Team, away: Team, opts: LiveMatchOpts, see
     isPlayer: opts.playerClubId === team.id,
     pressure: pressureFor(team.id),
     played: picked.xi.slice(),
+    minutes: Object.fromEntries(picked.xi.map((p) => [p.id, 0])),
+    subbedOff: [],
+    onAsSub: [],
+    subPlan: rollSubPlan(new RNG(planSeed)),
+    subPlanIndex: 0,
   });
   for (const p of homePick.xi) p.lastRating = 6.0;
   for (const p of awayPick.xi) p.lastRating = 6.0;
   return {
-    home: mkSide(home, homePick),
-    away: mkSide(away, awayPick),
+    home: mkSide(home, homePick, mixSeed(seed, 64, 1)),
+    away: mkSide(away, awayPick, mixSeed(seed, 64, 2)),
     minute: 0,
     events: [],
     finished: false,
@@ -677,15 +704,32 @@ function pushBall(live: LiveMatch, key: MatchSide): void {
   live.possession = key;
 }
 
-function decayFitness(side: LiveSide): void {
+/**
+ * Total FIT lost across a full 90 minutes: keeper ~4-8, outfielder ~12-22 before the weekly top-up.
+ * Keepers cover far less ground than outfielders, so their match drain is much lighter.
+ */
+function fullMatchDrain(side: LiveSide, p: Player): number {
+  const keeper = isKeeper(side, p);
+  const base = keeper ? 0.045 : 0.13;
+  const fatigue = (100 - p.attrs.stamina) * (keeper ? 0.0006 : 0.003);
+  return (base + fatigue) * 90;
+}
+
+/**
+ * One match minute on the pitch: accrue exact minutes played (0-90) and apply 1/90th of the
+ * full-match FIT drain, so post-match fatigue is strictly proportional to minutes played.
+ * Unused bench players and reserves never tick and lose zero FIT.
+ */
+function tickOnPitch(side: LiveSide): void {
   for (const p of side.onPitch) {
-    // Keepers cover far less ground than outfielders, so their match drain is much lighter.
-    const keeper = isKeeper(side, p);
-    // 90 minutes: keeper ~4-8 FIT, outfielder ~12-22 FIT lost, before the token matchday top-up.
-    const base = keeper ? 0.045 : 0.13;
-    const fatigue = (100 - p.attrs.stamina) * (keeper ? 0.0006 : 0.003);
-    p.fitness = Math.max(8, p.fitness - (base + fatigue));
+    side.minutes[p.id] = (side.minutes[p.id] ?? 0) + 1;
+    p.fitness = Math.max(8, p.fitness - fullMatchDrain(side, p) / 90);
   }
+}
+
+/** Exact minutes played this match for one player (0-90). */
+export function minutesOf(live: LiveMatch, key: MatchSide, playerId: string): number {
+  return live[key].minutes[playerId] ?? 0;
 }
 
 function roleOf(side: LiveSide, p: Player): Pos {
@@ -696,15 +740,27 @@ function isKeeper(side: LiveSide, p: Player): boolean {
   return lineOf(roleOf(side, p)) === 'GK';
 }
 
-/** Best bench option for the slot the outgoing player was filling. Reserves are never on the bench. */
+/**
+ * Best bench option for the slot the outgoing player was filling. Prefers a natural role, then
+ * the closest compatible role (ADJACENT/WRONG via the shared position-fit penalties), and ranks
+ * within each band by slot-adjusted OVR. Reserves and already-used substitutes are never eligible.
+ */
 function bestReplacement(side: LiveSide, out: Player): Player | null {
-  const avail = side.bench.filter((p) => available(p));
+  const avail = side.bench.filter((p) => available(p) && !side.subbedOff.includes(p.id) && !side.onAsSub.includes(p.id));
   if (avail.length === 0) return null;
   const outRole = roleOf(side, out);
   if (lineOf(outRole) === 'GK') return avail.filter((p) => lineOf(p.pos) === 'GK').sort((a, b) => b.ovr - a.ovr)[0] ?? null;
   const outfield = avail.filter((p) => lineOf(p.pos) !== 'GK');
   if (outfield.length === 0) return null;
-  return outfield.slice().sort((a, b) => slotOvr(b, outRole) - slotOvr(a, outRole))[0] ?? null;
+  const fitRank = (p: Player): number => {
+    const fit = posFit(p.pos, outRole);
+    return fit === 'NATURAL' ? 0 : fit === 'ADJACENT' ? 1 : 2;
+  };
+  return (
+    outfield
+      .slice()
+      .sort((a, b) => fitRank(a) - fitRank(b) || slotOvr(b, outRole) - slotOvr(a, outRole) || b.ovr - a.ovr)[0] ?? null
+  );
 }
 
 function doSub(live: LiveMatch, key: MatchSide, out: Player, inn: Player, reason: string): void {
@@ -715,33 +771,58 @@ function doSub(live: LiveMatch, key: MatchSide, out: Player, inn: Player, reason
   side.roles[inn.id] = outRole;
   side.bench = side.bench.filter((p) => p.id !== inn.id);
   side.subsUsed++;
+  if (!side.subbedOff.includes(out.id)) side.subbedOff.push(out.id);
+  if (!side.onAsSub.includes(inn.id)) side.onAsSub.push(inn.id);
+  if (side.minutes[inn.id] === undefined) side.minutes[inn.id] = 0;
   inn.lastRating = 6.0;
   if (!side.played.some((p) => p.id === inn.id)) side.played.push(inn);
-  const label = reason === 'injury' ? 'INJURY SUB' : reason === 'tactical' ? 'SUB' : 'FRESH LEGS';
-  addEvent(live, 'sub', key, `${live.minute}' ${label}: ${side.short} bring on ${inn.name} (${inn.pos}) for ${out.name} (${outRole}).`);
+  const label = reason === 'injury' ? 'INJURY SUB' : 'SUB';
+  addEvent(live, 'sub', key, `${live.minute}' ${label}: OUT ${out.name} · IN ${inn.name} (${inn.pos}) — ${side.short}`);
 }
 
+/**
+ * One tactical substitution: replace the most fatigued active outfield player (lowest FIT first,
+ * then longest stint, then lowest OVR) with the best compatible bench player. A healthy keeper
+ * is never subbed off, players already subbed off never return, and substitutes are not hooked.
+ */
+function autoSub(live: LiveMatch, key: MatchSide): void {
+  const side = live[key];
+  if (side.subsUsed >= 3) return;
+  const minutes = side.minutes;
+  const candidates = side.onPitch
+    .filter((p) => !isKeeper(side, p) && available(p) && !side.subbedOff.includes(p.id) && !side.onAsSub.includes(p.id))
+    .sort(
+      (a, b) =>
+        a.fitness - b.fitness ||
+        (minutes[b.id] ?? 0) - (minutes[a.id] ?? 0) ||
+        a.ovr - b.ovr ||
+        a.name.localeCompare(b.name),
+    );
+  for (const out of candidates) {
+    const rep = bestReplacement(side, out);
+    if (!rep) continue;
+    doSub(live, key, out, rep, 'tactical');
+    return;
+  }
+}
+
+/** Fires at most one substitution when a side reaches its next seeded window minute. */
 function autoSubs(live: LiveMatch, key: MatchSide): void {
   const side = live[key];
-  if (live.minute < 50 || side.subsUsed >= 3 || side.bench.length === 0) return;
-  const threshold = live.minute >= 70 ? 54 : 40;
-  const tired = side.onPitch
-    .filter((p) => !isKeeper(side, p) && p.fitness < threshold)
-    .sort((a, b) => a.fitness - b.fitness);
-  for (const p of tired) {
+  while (side.subPlanIndex < side.subPlan.length && live.minute >= side.subPlan[side.subPlanIndex]) {
+    side.subPlanIndex++;
     if (side.subsUsed >= 3) break;
-    const rep = bestReplacement(side, p);
-    if (rep) doSub(live, key, p, rep, 'tired');
+    autoSub(live, key);
   }
 }
 
 function maybeAutoManage(live: LiveMatch): void {
   for (const key of ['home', 'away'] as const) {
     const side = live[key];
-    if (side.isPlayer && !live.autoManage) continue;
     const opp = key === 'home' ? live.away : live.home;
-    const diff = side.score - opp.score;
-    if (live.minute === 60 || live.minute === 72) {
+    // Tactical mentality tweaks stay Auto-Manage only; substitutions run for both teams in every mode.
+    if (!(side.isPlayer && !live.autoManage) && (live.minute === 60 || live.minute === 72)) {
+      const diff = side.score - opp.score;
       if (diff <= -2) side.mentality = 'ATTACK';
       else if (diff >= 2) side.mentality = 'DEFEND';
       else if (live.minute === 72 && diff < 0) side.mentality = 'ATTACK';
@@ -754,8 +835,8 @@ function maybeAutoManage(live: LiveMatch): void {
 export function simMinute(live: LiveMatch): void {
   if (live.finished) return;
   live.minute++;
-  decayFitness(live.home);
-  decayFitness(live.away);
+  tickOnPitch(live.home);
+  tickOnPitch(live.away);
   maybeAutoManage(live);
   const hs = sideStrength(live.home, live.away.formation);
   const as = sideStrength(live.away, live.home.formation);
